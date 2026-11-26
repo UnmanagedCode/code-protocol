@@ -1,12 +1,15 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { runView } from '../src/views.js';
+import { TRAIL_PREVIEW_CHARS } from '../src/limits.js';
 import { CONDUCTOR, HUMAN, WORKER_A, actor, cleanup, makeEngine, phase, protocolBody, refused, startRunOf, step, stepOf } from './_helpers.mjs';
 
 afterEach(cleanup);
 const C = actor(CONDUCTOR);
 const W = actor(WORKER_A);
 const signOff = (h, runId, stepId) => h.engine.submitProof(runId, stepId, { proof: `did ${stepId}`, accept: true }, C);
+// A proof longer than a trail summary's preview, so only a full copy can equal it.
+const longProof = (id) => `proof of ${id} ${'x'.repeat(TRAIL_PREVIEW_CHARS)} end ${id}`;
 const statuses = (h, runId) => Object.fromEntries(Object.entries(h.engine.peekRun(runId).steps).map(([k, v]) => [k, v.status]));
 
 test('reopening a done step reopens done steps that transitively depend on it and no others', async () => {
@@ -14,9 +17,15 @@ test('reopening a done step reopens done steps that transitively depend on it an
   const { runId } = await startRunOf(h, [phase('one', [
     step('a'), step('b', 'freeform', { dependsOn: ['a'] }), step('c', 'freeform', { dependsOn: ['b'] }), step('d'),
   ])]);
-  for (const s of ['a', 'b', 'c', 'd']) await signOff(h, runId, s);
+  for (const s of ['a', 'b', 'c', 'd']) await h.engine.submitProof(runId, s, { proof: longProof(s), accept: true }, C);
   await h.engine.reopen(runId, 'a', { reason: 'regression found' }, C);
   assert.deepEqual(statuses(h, runId), { a: 'in-progress', b: 'in-progress', c: 'in-progress', d: 'done' });
+  for (const s of ['a', 'b', 'c']) {
+    const cleared = stepOf(h, runId, s).lastCleared;
+    assert.equal(cleared?.event, 'reopened', `${s} keeps its cleared sign-off`);
+    assert.equal(cleared.submission.proof, longProof(s), `${s} keeps its full old proof`);
+  }
+  assert.equal(stepOf(h, runId, 'd').lastCleared, null, 'an untouched step has nothing cleared');
   const cTrail = stepOf(h, runId, 'c').trail.at(-1);
   assert.equal(cTrail.event, 'reopened');
   assert.equal(cTrail.cascadeFrom, 'a');
@@ -115,11 +124,15 @@ test('reopening a checklist item reopens the done step and clears a pending fina
   const items = [{ id: 'x', text: 'X' }, { id: 'y', text: 'Y' }];
   const { runId } = await startRunOf(h, [phase('one', [step('c', 'checklist', { items })])]);
   for (const itemId of ['x', 'y']) await h.engine.submitProof(runId, 'c', { itemId, proof: `did ${itemId}`, accept: true }, C);
-  await h.engine.submitProof(runId, 'c', { proof: 'summary' }, W);
+  await h.engine.submitProof(runId, 'c', { proof: longProof('final'), artifacts: [{ content: 'final evidence' }] }, W);
   await h.engine.reopen(runId, 'c', { itemId: 'x', reason: 'x broke' }, C);
   let st = stepOf(h, runId, 'c');
   assert.equal(st.status, 'in-progress');
   assert.equal(st.submission, null, 'the pending final summary is cleared');
+  assert.equal(st.lastCleared?.event, 'rejected', 'the cleared final summary is kept');
+  assert.equal(st.lastCleared.submission.proof, longProof('final'));
+  assert.equal(st.lastCleared.submission.artifacts[0].text, 'final evidence');
+  assert.deepEqual(st.lastCleared.submission.submittedBy, { kind: 'worker', sessionId: WORKER_A.sessionId });
   assert.equal(st.items.x.status, 'open');
   assert.equal(st.items.y.status, 'accepted');
   // Now complete it and reopen an item of a done step.
