@@ -6,7 +6,7 @@ The contracts are in [protocol.md](protocol.md) and the behaviour in [features.m
 
 | Module | Responsibility |
 |---|---|
-| `server.js` | Wiring only. Reads env (`dataDirFromEnv`), builds the cc client and app (`buildApp`), creates the HTTP server (`createServer`: CSP and nosniff on every response, `/api` first, then static `ui/`, then a terminal 404), listens with EADDRINUSE retry, and starts the notifier. It auto-starts only when run directly. |
+| `server.js` | Wiring only. Reads env (`dataDirFromEnv`), builds the cc client and app (`buildApp`), creates the HTTP server (`createServer`: CSP and nosniff on every response, `/api` first, then the allowlisted `frontend/dist` (`ASSET_RE`; realpath containment; a plain-text 503 for `/` and `.html` while `frontend/dist/index.html` is missing, 404 for every other path), then a terminal 404 and an error handler that answers only the status text), listens with EADDRINUSE retry, and starts the notifier. It auto-starts only when run directly. |
 | `src/wire.js` | `buildApp({dataDir, cc, now, schedule, checkWaitMs})` builds and loads the store, then builds the notifier and the engine, which share one change `EventEmitter`. Used by `server.js` and the tests. |
 | `src/limits.js` | Every numeric limit and constant. |
 | `src/errors.js` | `CodedError(code, message, details?)` and `HTTP_STATUS`. |
@@ -26,6 +26,8 @@ The contracts are in [protocol.md](protocol.md) and the behaviour in [features.m
 | `src/views.js` | JSON views and text renderers, shared by MCP and HTTP. |
 | `src/mcp.js` | `createMcp(engine)`: the tool dispatch map → engine, format handling and refusal mapping. |
 | `src/routes.js` | `buildRoutes({engine, cc, sseMaxClients})`: the HTTP API, `POST /api/mcp` and SSE (stream cap; a stream whose write cannot be buffered is destroyed). Unexpected errors answer a fixed message and are logged. |
+
+The page is `frontend/` (React, built to `frontend/dist`): see [frontend.md](frontend.md).
 
 Dependency direction: `routes`/`mcp` → `views` + `engine` → `gating`, `validate`, `artifacts`, `runner`, `notifier`, `store` → `cc`, `mutex`. The engine never imports the HTTP or MCP layers.
 
@@ -127,7 +129,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 
 ## Test patterns
 
-- `npm test` runs `tests/run.mjs`, which drives `node:test` serially through its API.
+- `npm test` runs the typecheck, then `npm run test:server` (`tests/run.mjs`, which drives `node:test` serially through its API), then `npm run test:ui` (Vitest + happy-dom over `frontend/src`; see [frontend.md](frontend.md#tests)).
 - `tests/_helpers.mjs`:
   - deletes `process.env.PROJECTS_ROOT` at import;
   - `freshDataDir()` creates a temp data dir per test, and `cleanup()` (in `afterEach`) closes fakes and servers, then removes the dirs;
@@ -135,7 +137,8 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
   - `localExec(roots)` is an exec handler that really runs the argv in a temp dir per target, so artifact tests exercise `READ_SCRIPT` against real files and symlinks;
   - `makeEngine()` is `buildApp` wired to a fake cc, a fake clock (`clock.tick`) and a recording scheduler (`sched.runAll`);
   - provides the callers `CONDUCTOR`, `OTHER_CONDUCTOR`, `WORKER_A/B/C`, `ANON`; the protocol builders `step`, `phase`, `protocolBody`, `startRunOf`; and the refusal assertion `refused(promise, code)`.
-- A restart is modelled by a second `makeEngine({dataDir})` on the same dir. No test boots `node server.js`. HTTP tests use `createServer` on port 0.
+- A restart is modelled by a second `makeEngine({dataDir})` on the same dir. No test boots `node server.js`. HTTP tests use `createServer` on port 0. `startServer(h, {distDir, sseMaxClients})` serves a fixture build; `tests/server.test.mjs` covers the dist allowlist and the 503, `tests/dist.test.mjs` the real build.
+- `npm run harness` drives the built page in Chromium against `fakeCc()` ([frontend.md](frontend.md#harness)).
 - `tests/mcp.test.mjs` validates every json reply against the tool's manifest `outputSchema`, using `tests/_jsonSchemaSubset.mjs`, a port of cc's `src/mcp/jsonSchemaSubset.ts`.
 - `tests/routes.test.mjs` parses the status table in `docs/protocol.md`, requires it to equal `HTTP_STATUS`, and drives every code through HTTP or `POST /api/mcp`.
 - `tests/limits.test.mjs` pins that the worst-case submission body (every char JSON-escaped to 6 bytes) fits `HTTP_BODY_MAX_BYTES`.

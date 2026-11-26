@@ -38,8 +38,8 @@ export function DependencyArrows({ container, steps }: { container: HTMLElement 
   return (
     <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-visible text-muted-foreground">
       <defs>
-        <marker id={markerId} markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto" markerUnits="userSpaceOnUse">
-          <path d="M0,0 L6,3 L0,6 z" fill="currentColor" />
+        <marker id={markerId} markerWidth="9" markerHeight="9" refX="9" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L9,4.5 L0,9 z" fill="currentColor" />
         </marker>
       </defs>
       {paths.map((p) => (

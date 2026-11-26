@@ -37,7 +37,7 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
 
   const statuses = new Map(run.phases.flatMap((p) => p.steps.map((s) => [s.id, s.status] as const)));
   return (
-    <div className="grid gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center gap-3">
           <Button type="button" variant="ghost" size="sm" onClick={() => go({ view: 'runs', status: 'active' })}>← Runs</Button>

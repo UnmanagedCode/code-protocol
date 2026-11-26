@@ -134,7 +134,7 @@ export function ProtocolEditor({ id }: { id: string }) {
   const selfId = isNew ? null : id;
 
   return (
-    <div className="grid gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-end gap-3">
         <Button type="button" variant="ghost" size="sm" onClick={() => go({ view: 'protocols' })}>← Protocols</Button>
         <Field label="Name" htmlFor="protocol-name" className="min-w-56 flex-1">
