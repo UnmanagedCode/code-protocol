@@ -1,10 +1,11 @@
 import { CodedError } from './errors.js';
 import * as L from './limits.js';
 
-// Command checks. The command, its target and timeout come only from the run's
+// Command checks. The command text and timeout come only from the run's
 // snapshotted step definition: no tool or route accepts a command.
 
-// Target: the step's own project (worktree only if it names one), else the run's.
+// Target: the step's own project (worktree only if it names one), else the run's
+// current project/worktree — which PATCH /api/runs/:id can change.
 export function resolveCommandTarget(command, run) {
   const project = command.project ?? run.project;
   const worktree = command.worktree ?? (command.project ? null : run.worktree);
@@ -54,8 +55,8 @@ export async function executeCheck(cc, { shell, target, timeoutMs }) {
     return {
       status: exitCode === 0 ? 'passed' : 'failed',
       exitCode,
-      code: null,
-      error: exitCode === null ? 'the command was killed by a signal' : null,
+      code: exitCode === null ? 'EXEC_NO_EXIT_CODE' : null,
+      error: exitCode === null ? 'the command ended without an exit code (killed by a signal)' : null,
       durationMs,
       ...streams(),
     };

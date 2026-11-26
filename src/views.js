@@ -61,6 +61,11 @@ export function stepResult(engine, { runId, stepId }) {
 
 // ---------------------------------------------------------------- text ----
 
+// Text replies reach a terminal: C0/C1 control characters (ANSI escapes included)
+// are removed, keeping only newline and tab. json replies are left untouched.
+const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+export const terminalSafe = (text) => text.replace(CONTROL_RE, '');
+
 const who = (a) => (a ? (a.sessionId ? `${a.kind} ${a.sessionId}` : a.kind) : 'unknown');
 const preview = (s) => {
   const one = s.replace(/\s+/g, ' ').trim();

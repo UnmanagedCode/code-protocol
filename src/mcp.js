@@ -83,11 +83,11 @@ export function createMcp(engine, { log = console } = {}) {
       try {
         const h = handlers[tool];
         const structured = await h.run(a, actorFromCaller(caller));
-        return { status: 200, body: format === 'json' ? { structured } : { text: h.text(structured) } };
+        return { status: 200, body: format === 'json' ? { structured } : { text: V.terminalSafe(h.text(structured)) } };
       } catch (e) {
         if (e instanceof CodedError) return { status: 200, body: { error: e.message, code: e.code, ...(e.details !== undefined ? { details: e.details } : {}) } };
         log.error(`code-protocol: tool ${tool} failed`, e);
-        return { status: 200, body: { error: `internal error: ${e.message}`, code: 'INTERNAL' } };
+        return { status: 200, body: { error: 'internal error (details in the plugin log)', code: 'INTERNAL' } };
       }
     },
   };

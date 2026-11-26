@@ -1,5 +1,5 @@
 import { newMessageId } from './ids.js';
-import { NOTIFY_MAX_ATTEMPTS, NOTIFY_RETRY_MS } from './limits.js';
+import { NOTIFY_MAX_ATTEMPTS, NOTIFY_RETRY_MS, NOTIFY_UNASSIGNED_TTL_MS } from './limits.js';
 import { withLock } from './mutex.js';
 
 // Persisted outbox of messages to a run tree's assigned conductor, delivered
@@ -7,12 +7,16 @@ import { withLock } from './mutex.js';
 // queued while a run has no conductor goes to whoever claims it. A busy conductor
 // receives it as a mid-turn steer.
 //
-// Message: {id, runId, stepId, text, createdAt, attempts, lastError, nextAttemptAt}.
+// At most one message per run is pending: a newer one replaces it and counts it
+// in `folded`. A message that waits NOTIFY_UNASSIGNED_TTL_MS for a conductor is
+// dropped like an undeliverable one.
+//
+// Message: {id, runId, stepId, text, folded, createdAt, attempts, lastError, nextAttemptAt}.
 export function createNotifier({ store, cc, now = Date.now, schedule = defaultSchedule, emit = () => {}, log = console }) {
   const lock = (fn) => withLock(store.dataDir, fn);
   let flushing = null;
   let again = false;
-  let timerArmed = false;
+  let armedFor = Infinity; // due time (now() ms) of the earliest armed timer
 
   const rootOf = (run) => {
     let r = run;
@@ -23,9 +27,15 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
 
   // Called inside the caller's store lock.
   function enqueue(runId, stepId, text) {
-    const msg = { id: newMessageId(), runId, stepId, text, createdAt: new Date(now()).toISOString(), attempts: 0, lastError: null, nextAttemptAt: 0 };
-    store.putOutbox([...store.outbox(), msg]);
+    const pending = store.outbox().find((m) => m.runId === runId);
+    const folded = pending ? pending.folded + 1 : 0;
+    const msg = { id: newMessageId(), runId, stepId, text, folded, createdAt: new Date(now()).toISOString(), attempts: 0, lastError: null, nextAttemptAt: 0 };
+    store.putOutbox([...store.outbox().filter((m) => m.runId !== runId), msg]);
   }
+
+  const wireText = (m) => (m.folded > 0
+    ? `${m.text} (${m.folded} earlier code-protocol update${m.folded === 1 ? '' : 's'} on this run ${m.folded === 1 ? 'was' : 'were'} folded into this message.)`
+    : m.text);
 
   // Called inside the caller's store lock: drops every message of these runs.
   function dropRuns(runIds) {
@@ -35,9 +45,10 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
   }
 
   function arm(ms) {
-    if (timerArmed) return;
-    timerArmed = true;
-    schedule(() => { timerArmed = false; kick(); }, ms);
+    const due = now() + ms;
+    if (due >= armedFor) return;
+    armedFor = due;
+    schedule(() => { if (armedFor === due) armedFor = Infinity; kick(); }, ms);
   }
 
   async function flushOnce() {
@@ -48,10 +59,20 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
         continue;
       }
       const target = targetOf(msg.runId);
-      if (!target) continue; // waits for an assignment, consuming no attempt
+      if (!target) {
+        // Waits for an assignment, consuming no attempt, until it expires.
+        const left = Date.parse(msg.createdAt) + NOTIFY_UNASSIGNED_TTL_MS - now();
+        if (left > 0) { arm(left); continue; }
+        await lock(() => {
+          if (!store.outbox().some((m) => m.id === msg.id)) return;
+          store.putOutbox(store.outbox().filter((m) => m.id !== msg.id));
+          recordDrop(msg, msg.attempts, `no conductor was assigned within ${NOTIFY_UNASSIGNED_TTL_MS} ms`);
+        });
+        continue;
+      }
       const wait = msg.nextAttemptAt - now();
       if (wait > 0) { arm(wait); continue; }
-      const res = await cc.sendPrompt(target, msg.text);
+      const res = await cc.sendPrompt(target, wireText(msg));
       await lock(() => {
         const current = store.outbox().find((m) => m.id === msg.id);
         if (!current) return;
@@ -80,7 +101,7 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
     const copy = structuredClone(run);
     copy.steps[msg.stepId].trail.push({
       at: new Date(now()).toISOString(), actor: { kind: 'plugin', sessionId: null }, event: 'notify-failed',
-      text: msg.text, attempts, lastError,
+      text: wireText(msg), attempts, lastError,
     });
     store.putRun(copy);
     emit({ type: 'run', id: run.id });

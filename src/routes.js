@@ -1,6 +1,7 @@
 import express from 'express';
 import { CodedError, statusFor } from './errors.js';
 import { HUMAN, isConductorProject } from './identity.js';
+import { HTTP_BODY_MAX_BYTES, SSE_MAX_CLIENTS } from './limits.js';
 import { createMcp } from './mcp.js';
 import * as V from './views.js';
 
@@ -9,10 +10,11 @@ import * as V from './views.js';
 const DEAD_STATUSES = new Set(['exited', 'crashed']);
 const SSE_KEEPALIVE_MS = 25000;
 
-export function buildRoutes({ engine, cc, log = console }) {
+export function buildRoutes({ engine, cc, log = console, sseMaxClients = SSE_MAX_CLIENTS }) {
   const r = express.Router();
   const mcp = createMcp(engine, { log });
-  r.use(express.json({ limit: '1mb' }));
+  let sseClients = 0;
+  r.use(express.json({ limit: HTTP_BODY_MAX_BYTES }));
 
   // Wraps a handler: CodedError → its status; anything else → 500 INTERNAL.
   const h = (fn) => async (req, res) => {
@@ -24,7 +26,7 @@ export function buildRoutes({ engine, cc, log = console }) {
         return;
       }
       log.error('code-protocol: request failed', e);
-      res.status(500).json({ error: `internal error: ${e.message}`, code: 'INTERNAL' });
+      res.status(500).json({ error: 'internal error (details in the plugin log)', code: 'INTERNAL' });
     }
   };
   const fullRun = (run) => ({
@@ -77,15 +79,30 @@ export function buildRoutes({ engine, cc, log = console }) {
   }));
 
   // ---- server-sent change events ----
+  // A client that stops reading (write() returns false) is dropped rather than
+  // buffered without bound; it reconnects and re-reads state.
   r.get('/events', (req, res) => {
+    if (sseClients >= sseMaxClients) {
+      res.status(statusFor('TOO_MANY_STREAMS')).json({ error: `at most ${sseMaxClients} event streams may be open`, code: 'TOO_MANY_STREAMS' });
+      return;
+    }
+    sseClients++;
     res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.flushHeaders();
-    res.write(': connected\n\n');
-    const onChange = (ev) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
-    engine.events.on('change', onChange);
-    const keepalive = setInterval(() => res.write(': keepalive\n\n'), SSE_KEEPALIVE_MS);
+    const send = (chunk) => { if (!res.destroyed && !res.write(chunk)) res.destroy(); };
+    const onChange = (ev) => send(`data: ${JSON.stringify(ev)}\n\n`);
+    const keepalive = setInterval(() => send(': keepalive\n\n'), SSE_KEEPALIVE_MS);
     keepalive.unref?.();
-    req.on('close', () => { clearInterval(keepalive); engine.events.off('change', onChange); });
+    let closed = false;
+    res.on('close', () => {
+      if (closed) return;
+      closed = true;
+      sseClients--;
+      clearInterval(keepalive);
+      engine.events.off('change', onChange);
+    });
+    engine.events.on('change', onChange);
+    send(': connected\n\n');
   });
 
   r.use((req, res) => res.status(404).json({ error: `no route ${req.method} /api${req.path}`, code: 'NOT_FOUND' }));

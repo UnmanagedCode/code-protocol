@@ -132,3 +132,10 @@ test('reopening a checklist item reopens the done step and clears a pending fina
   assert.equal(st.items.y.status, 'open');
   assert.equal(st.items.x.status, 'accepted');
 });
+
+test('reopening a checklist item that is not accepted is INVALID_TRANSITION with the item id in details', async () => {
+  const h = await makeEngine();
+  const { runId } = await startRunOf(h, [phase('one', [step('c', 'checklist', { items: [{ id: 'x', text: 'X' }] })])]);
+  const e = await refused(h.engine.reopen(runId, 'c', { itemId: 'x', reason: 'r' }, C), 'INVALID_TRANSITION');
+  assert.deepEqual(e.details, { status: 'open', itemId: 'x' });
+});

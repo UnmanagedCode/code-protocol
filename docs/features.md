@@ -40,7 +40,7 @@ The wire contract (arguments, results, refusal codes) is in [protocol.md](protoc
 - A worker may submit proof but can never accept it, neither its own nor another worker's (`NOT_ASSIGNED_CONDUCTOR`).
 - Only the run's assigned conductor accepts or rejects conductor-reviewed proof: freeform steps, checklist items and checklist final summaries.
 - The assigned conductor is the only party that can sign off proof it supplied itself (`submit_proof {accept:true}`).
-- Quorum: only workers attest (`NOT_WORKER`). The submitter cannot attest (`SUBMITTER_CANNOT_ATTEST`), and each worker attests once (`ALREADY_ATTESTED`). Only the first M verdicts count. The assigned conductor may still reject a quorum submission.
+- Quorum: only workers attest (`NOT_WORKER`). The submitter cannot attest (`SUBMITTER_CANNOT_ATTEST`), and each worker attests once (`ALREADY_ATTESTED`). Once M verdicts are in, further attestations are refused (`QUORUM_CLOSED`). The assigned conductor may still reject a quorum submission.
 - If a quorum is met while the step's phase is locked or a dependency is open, the step completes automatically once the gate clears.
 - A command pass recorded while the gate is closed does not complete the step. Run the check again once the gate clears.
 
@@ -66,21 +66,25 @@ The wire contract (arguments, results, refusal codes) is in [protocol.md](protoc
 - Proof text is always required.
 - Artifacts are optional. A step with `artifactsRequired` refuses any proof without at least one artifact (`ARTIFACTS_REQUIRED`). The flag is allowed on freeform, checklist, quorum and human steps.
 - **File artifact** `{path, lines?, project?, worktree?}`: `path` is relative to the project or worktree. It is checked through cc exec when submitted.
+  - The path is resolved on the target system with every symlink followed; it must stay inside the project/worktree root and be a regular file (`ARTIFACT_UNREADABLE` otherwise, with the reason).
   - With `lines` (`"N"` or `"A-B"`), the referenced lines are snapshotted onto the submission, so accepted evidence stays readable after the file changes.
   - There is no commit pinning. To record a sha, write it in the proof text.
-- **Content artifact** `{content, label?}`: the text is stored on the step.
+- **Content artifact** `{content, label?}`: the text is stored on the step. One submission's content artifacts share a total budget (`CONTENT_ARTIFACTS_TOTAL_MAX_CHARS`).
 - Target of a file artifact:
   - If the artifact names a project, that project is used, and only the worktree the artifact names (none if it names none).
   - Otherwise the run's project and worktree are used.
   - With no project at all, the submission is refused with `TARGET_MISSING`.
+  - Only the assigned conductor and humans may point an artifact at a project/worktree other than the run's. A worker doing so is refused `ARTIFACT_TARGET_FORBIDDEN`.
 
 ## Command checks
 
-- The command, its project/worktree and its timeout come only from the protocol definition the run snapshotted. Callers cannot pass a command.
-- Target: the step's `command.project` (and only its own `command.worktree`). Otherwise the run's project and worktree, with `command.worktree` overriding the run's worktree.
+- The command text and its timeout come only from the protocol definition the run snapshotted. No MCP tool or route takes a command. A human can still author a protocol with any command through the HTTP API (see README → Known limitations).
+- Target: a step with its own `command.project` runs there (worktree: only its own `command.worktree`). A step without one runs in the run's **current** project and worktree, with `command.worktree` overriding the worktree. A human can change the run's target at any time with `PATCH /api/runs/:id`, so the target is read when the check starts, not from the snapshot.
 - The check runs through cc's `POST /api/exec`, so it also works for projects on remote systems.
 - `run_check` waits up to `CHECK_WAIT_MS` for the result. If the check is still running after that, the tool returns `check.status: "running"`, and the result is messaged to the assigned conductor when it finishes. An HTTP-started check always reports by message.
 - Stored output is the last `OUTPUT_TAIL_BYTES` of stdout and of stderr, with the full byte counts and a `truncated` flag. If the output passes `COMMAND_MAX_OUTPUT_BYTES`, cc kills the command and returns nothing, and the check fails with `EXEC_OUTPUT_TOO_LARGE`.
+- Only the latest check of a step keeps its output tails; earlier checks in the trail keep exit code, code, timing and byte counts.
+- A command that ends without an exit code (killed by a signal) fails with code `EXEC_NO_EXIT_CODE`.
 - A check that was running when the plugin stopped becomes `failed` with code `INTERRUPTED` on the next start.
 
 ## Conductor messages
@@ -95,9 +99,12 @@ The plugin messages the run tree's assigned conductor through cc's `send_prompt`
 Rules for these messages:
 
 - They never include proof text.
+- Titles are flattened before they are embedded: control characters and newlines become spaces, whitespace collapses, `"` becomes `'`, `[`/`]` become `(`/`)`, and each title is cut to `MESSAGE_TITLE_MAX_CHARS` (`messageTitle` in `src/engine.js`). A title cannot break out of its quotes or pose as a second `[code-protocol]` message.
 - Messages are persisted in an outbox and survive restarts.
-- If the run has no conductor, the message waits without using up attempts. It is delivered when someone claims or assigns the run.
+- At most one message per run is pending. A newer message replaces it and adds `(N earlier code-protocol updates on this run were folded into this message.)`.
+- If the run has no conductor, the message waits without using up attempts. It is delivered when someone claims or assigns the run. After `NOTIFY_UNASSIGNED_TTL_MS` without a conductor it is dropped, with a `notify-failed` entry in the step's trail.
 - A refused send is retried every `NOTIFY_RETRY_MS`. After `NOTIFY_MAX_ATTEMPTS` it is dropped, with a `notify-failed` entry in the step's trail.
+- `conductorSessionId` is not checked against live sessions; a message to an id that is not a live session fails and is retried like any refused send.
 
 ## Using the MCP tools (conductor walk-through)
 
@@ -113,6 +120,8 @@ code-protocol__run_check {runId, stepId: "tests"}           # exit 0 completes t
 code-protocol__reopen_step {runId, stepId: "impl", reason: "regression"}
 code-protocol__get_run {runId, stepId: "impl"}              # full proof trail of one step
 ```
+
+Text replies have control characters (ANSI escapes included) removed, keeping newline and tab, so stored proof or command output cannot drive the reader's terminal. json replies return stored text unchanged.
 
 ## Plugin page
 

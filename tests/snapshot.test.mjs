@@ -1,21 +1,23 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { CONDUCTOR, WORKER_A, actor, cleanup, makeEngine, phase, protocolBody, refused, startRunOf, step, stepOf } from './_helpers.mjs';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { READ_SCRIPT } from '../src/artifacts.js';
+import { CONTENT_ARTIFACTS_TOTAL_MAX_CHARS, CONTENT_ARTIFACT_MAX_CHARS } from '../src/limits.js';
+import { CONDUCTOR, HUMAN, WORKER_A, actor, cleanup, freshDataDir, localExec, makeEngine, phase, protocolBody, refused, startRunOf, step, stepOf } from './_helpers.mjs';
 
 afterEach(cleanup);
 const C = actor(CONDUCTOR);
 const W = actor(WORKER_A);
 
-// A fake exec that serves `files` (path → content) for `sed -n A,Bp ./p` and `test -f ./p`.
-function fileExec(files) {
-  return ({ argv }) => {
-    const rel = argv.at(-1).replace(/^\.\//, '');
-    if (!(rel in files)) return { status: 200, json: { exitCode: argv[0] === 'test' ? 1 : 2, stdout: '', stderr: 'no such file', durationMs: 1 } };
-    if (argv[0] === 'test') return { status: 200, json: { exitCode: 0, stdout: '', stderr: '', durationMs: 1 } };
-    const [a, b] = argv[2].replace(/p$/, '').split(',').map(Number);
-    const lines = files[rel].split('\n').slice(a - 1, b);
-    return { status: 200, json: { exitCode: 0, stdout: lines.length ? `${lines.join('\n')}\n` : '', stderr: '', durationMs: 1 } };
-  };
+// A temp project root holding `files` (relative path → content).
+async function projectRoot(files) {
+  const root = await freshDataDir();
+  for (const [rel, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+    await fs.writeFile(path.join(root, rel), content);
+  }
+  return root;
 }
 
 test("a run's definition, nested definitions included, is unchanged by later protocol edits or deletion", async () => {
@@ -34,33 +36,35 @@ test("a run's definition, nested definitions included, is unchanged by later pro
   assert.deepEqual(h.engine.getRun(stepOf(h, runId, 's').childRunId).definition.phases[0].steps.map((s) => s.id), ['inner']);
 });
 
-test('a line-range artifact stores the referenced lines on submit via sed -n A,Bp ./path, with no commit pinning', async () => {
+test('a line-range artifact snapshots the referenced lines on submit through the read script in the target root, with no commit pinning', async () => {
   const h = await makeEngine();
-  h.cc.setExec(fileExec({ 'src/app.js': 'l1\nl2\nl3\nl4\nl5' }));
+  const root = await projectRoot({ 'src/app.js': 'l1\nl2\nl3\nl4\nl5\n' });
+  h.cc.setExec(localExec({ 'demo/feat': root }));
   const { runId } = await startRunOf(h, [phase('one', [step('a')])], { project: 'demo', worktree: 'feat' });
   await h.engine.submitProof(runId, 'a', { proof: 'see lines', artifacts: [{ path: 'src/app.js', lines: '2-4' }, { path: 'src/app.js' }] }, W);
   const [ranged, whole] = stepOf(h, runId, 'a').submission.artifacts;
-  assert.deepEqual(h.cc.execs()[0].body.argv, ['sed', '-n', '2,4p', './src/app.js']);
-  assert.deepEqual(h.cc.execs()[1].body.argv, ['test', '-f', './src/app.js']);
-  assert.equal(h.cc.execs()[0].body.project, 'demo');
-  assert.equal(h.cc.execs()[0].body.worktree, 'feat');
+  const [e1, e2] = h.cc.execs().map((r) => r.body);
+  assert.deepEqual(e1.argv, ['sh', '-c', READ_SCRIPT, 'sh', 'src/app.js', '2', '4']);
+  assert.deepEqual(e2.argv, ['sh', '-c', READ_SCRIPT, 'sh', 'src/app.js', '', '']);
+  assert.deepEqual([e1.project, e1.worktree], ['demo', 'feat']);
   assert.equal(ranged.snapshot.text, 'l2\nl3\nl4\n');
   assert.deepEqual(ranged.lines, { start: 2, end: 4 });
   assert.equal(whole.snapshot, null);
-  const json = JSON.stringify(h.engine.getRun(runId));
-  assert.doesNotMatch(json, /"(commit|sha)"/i);
+  assert.doesNotMatch(JSON.stringify(h.engine.getRun(runId)), /"(commit|sha)"/i);
   // The snapshot survives the file changing later.
-  h.cc.setExec(fileExec({ 'src/app.js': 'rewritten' }));
+  await fs.writeFile(path.join(root, 'src/app.js'), 'rewritten\n');
   await h.engine.reviewProof(runId, 'a', { verdict: 'accept' }, C);
   assert.equal(stepOf(h, runId, 'a').signoff.artifacts[0].snapshot.text, 'l2\nl3\nl4\n');
 });
 
-test('a missing file or an empty line range is ARTIFACT_UNREADABLE and records nothing', async () => {
+test('a missing file, a directory, an empty line range or a cc refusal is ARTIFACT_UNREADABLE and records nothing', async () => {
   const h = await makeEngine();
-  h.cc.setExec(fileExec({ 'a.txt': 'one\ntwo' }));
+  const root = await projectRoot({ 'a.txt': 'one\ntwo\n', 'dir/x.txt': 'x' });
+  h.cc.setExec(localExec({ 'demo/': root }));
   const { runId } = await startRunOf(h, [phase('one', [step('a')])]);
   const e = await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'missing.txt' }] }, W), 'ARTIFACT_UNREADABLE');
   assert.equal(e.details.path, 'missing.txt');
+  await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'dir' }] }, W), 'ARTIFACT_UNREADABLE');
   await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'a.txt', lines: '50-60' }] }, W), 'ARTIFACT_UNREADABLE');
   h.cc.setExec(() => ({ status: 404, json: { error: 'unknown project', code: 'PROJECT_UNKNOWN' } }));
   const e2 = await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'a.txt' }] }, W), 'ARTIFACT_UNREADABLE');
@@ -68,24 +72,69 @@ test('a missing file or an empty line range is ARTIFACT_UNREADABLE and records n
   assert.equal(stepOf(h, runId, 'a').status, 'open');
 });
 
-test('absolute paths, .. segments and malformed artifacts are ARTIFACT_INVALID before any read', async () => {
+test('a symlink resolving outside the project root is ARTIFACT_UNREADABLE; one resolving inside is read', async () => {
+  const h = await makeEngine();
+  const outside = await projectRoot({ 'secret.txt': 'TOP SECRET\n' });
+  const root = await projectRoot({ 'real.txt': 'inside\n' });
+  await fs.symlink(path.join(outside, 'secret.txt'), path.join(root, 'leak.txt'));
+  await fs.symlink(outside, path.join(root, 'leakdir'));
+  await fs.symlink(path.join(root, 'real.txt'), path.join(root, 'alias.txt'));
+  h.cc.setExec(localExec({ 'demo/': root }));
+  const { runId } = await startRunOf(h, [phase('one', [step('a')])]);
+  for (const artifact of [{ path: 'leak.txt', lines: '1' }, { path: 'leak.txt' }, { path: 'leakdir/secret.txt', lines: '1' }]) {
+    const e = await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [artifact] }, W), 'ARTIFACT_UNREADABLE');
+    assert.match(e.details.reason, /outside the project\/worktree root/);
+    assert.doesNotMatch(JSON.stringify(e), /TOP SECRET/);
+  }
+  await h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'alias.txt', lines: '1' }] }, W);
+  assert.equal(stepOf(h, runId, 'a').submission.artifacts[0].snapshot.text, 'inside\n');
+});
+
+test('absolute paths, .. segments, oversized line numbers and malformed artifacts are ARTIFACT_INVALID before any read', async () => {
   const h = await makeEngine();
   const { runId } = await startRunOf(h, [phase('one', [step('a')])]);
-  for (const bad of [{ path: '/etc/passwd' }, { path: 'src/../../secret' }, { path: 'a', lines: '0-3' }, { path: 'a', lines: '5-2' }, { path: 'a', lines: '1-501' }, { path: 'a', content: 'b' }, { nope: 1 }, 'str']) {
+  for (const bad of [{ path: '/etc/passwd' }, { path: 'src/../../secret' }, { path: 'a', lines: '0-3' }, { path: 'a', lines: '5-2' }, { path: 'a', lines: '1-501' },
+    { path: 'a', lines: `${'9'.repeat(400)}` }, { path: 'a', content: 'b' }, { nope: 1 }, 'str']) {
     await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [bad] }, W), 'ARTIFACT_INVALID');
   }
   assert.equal(h.cc.execs().length, 0);
 });
 
-test("a file artifact's target falls back to the run's project and worktree; its own project drops the run worktree; no target is TARGET_MISSING", async () => {
+test('content artifacts of one submission are capped in total at CONTENT_ARTIFACTS_TOTAL_MAX_CHARS', async () => {
   const h = await makeEngine();
-  h.cc.setExec(fileExec({ 'f.txt': 'x' }));
-  const { runId } = await startRunOf(h, [phase('one', [step('a'), step('b')])], { project: 'demo', worktree: 'feat' });
-  await h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'f.txt' }, { path: 'f.txt', project: 'other' }, { path: 'f.txt', worktree: 'w2' }] }, W);
+  const { runId } = await startRunOf(h, [phase('one', [step('a'), step('b')])]);
+  const n = Math.floor(CONTENT_ARTIFACTS_TOTAL_MAX_CHARS / CONTENT_ARTIFACT_MAX_CHARS);
+  const full = Array.from({ length: n }, () => ({ content: 'x'.repeat(CONTENT_ARTIFACT_MAX_CHARS) }));
+  await h.engine.submitProof(runId, 'a', { proof: 'at the budget', artifacts: full }, W);
+  const e = await refused(h.engine.submitProof(runId, 'b', { proof: 'over', artifacts: [...full, { content: 'x' }] }, W), 'ARTIFACT_INVALID');
+  assert.equal(e.details.index, n);
+});
+
+test("a file artifact's target falls back to the run's project and worktree, its own project drops the run worktree, and no target is TARGET_MISSING", async () => {
+  const h = await makeEngine();
+  const root = await projectRoot({ 'f.txt': 'x\n' });
+  h.cc.setExec(localExec({ 'demo/feat': root, 'other/': root, 'demo/w2': root }));
+  const { runId } = await startRunOf(h, [phase('one', [step('a')])], { project: 'demo', worktree: 'feat' });
+  await h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'f.txt' }, { path: 'f.txt', project: 'other' }, { path: 'f.txt', worktree: 'w2' }] }, C);
   const targets = h.cc.execs().map((r) => [r.body.project, r.body.worktree ?? null]);
   assert.deepEqual(targets, [['demo', 'feat'], ['other', null], ['demo', 'w2']]);
 
   const h2 = await makeEngine();
   const { runId: r2 } = await startRunOf(h2, [phase('one', [step('a')])], { project: null });
   await refused(h2.engine.submitProof(r2, 'a', { proof: 'x', artifacts: [{ path: 'f.txt' }] }, W), 'TARGET_MISSING');
+});
+
+test('a worker may reference files only in the run target (ARTIFACT_TARGET_FORBIDDEN otherwise); the assigned conductor and a human may name another target', async () => {
+  const h = await makeEngine();
+  const root = await projectRoot({ 'f.txt': 'x\n' });
+  h.cc.setExec(localExec({ 'demo/feat': root, 'other/': root, 'demo/': root }));
+  const { runId } = await startRunOf(h, [phase('one', [step('a'), step('b'), step('ok', 'human')])], { project: 'demo', worktree: 'feat' });
+  for (const artifact of [{ path: 'f.txt', project: 'other' }, { path: 'f.txt', worktree: 'w2' }, { path: 'f.txt', project: 'demo' }]) {
+    await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [artifact] }, W), 'ARTIFACT_TARGET_FORBIDDEN');
+  }
+  assert.equal(h.cc.execs().length, 0, 'refused before any read');
+  await h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'f.txt', project: 'demo', worktree: 'feat' }] }, W);
+  await h.engine.submitProof(runId, 'b', { proof: 'x', artifacts: [{ path: 'f.txt', project: 'other' }] }, C);
+  await h.engine.humanSignoff(runId, 'ok', { proof: 'x', artifacts: [{ path: 'f.txt', project: 'other' }] }, HUMAN);
+  assert.equal(stepOf(h, runId, 'ok').status, 'done');
 });

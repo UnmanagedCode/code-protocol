@@ -16,6 +16,30 @@ import { subprotocolRefs, validateProtocol } from './validate.js';
 // 'change' {type: 'protocol'|'run', id, deleted?}.
 
 const refuse = (code, message, details) => { throw new CodedError(code, message, details); };
+
+// A title embedded in a conductor message: one line, no control characters, no
+// quotes or brackets that could pose as message structure, capped.
+export function messageTitle(s) {
+  const flat = String(s)
+    .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ')
+    .replace(/"/g, "'")
+    .replace(/\[/g, '(')
+    .replace(/\]/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return flat.length > L.MESSAGE_TITLE_MAX_CHARS ? `${flat.slice(0, L.MESSAGE_TITLE_MAX_CHARS - 1)}…` : flat;
+}
+
+// Only the latest CheckResult of a step keeps its output tails: every check
+// already in the trail (check-finished, and a pass's signoff copied into done /
+// reopened entries) keeps exit code, code, timing and byte counts only.
+function dropOutputTails(trailEntries) {
+  const strip = (c) => (c && (c.stdoutTail !== null || c.stderrTail !== null) ? { ...c, stdoutTail: null, stderrTail: null } : c);
+  for (const e of trailEntries) {
+    if (e.check) e.check = strip(e.check);
+    for (const k of ['submission', 'signoff']) if (e[k]?.check) e[k] = { ...e[k], check: strip(e[k].check) };
+  }
+}
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // ---- argument checks (INVALID_ARGUMENT) ----
@@ -451,7 +475,8 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
           if (c.def.type === 'quorum') refuse('WRONG_STEP_TYPE', `a quorum step is completed by worker attestations, not accept`);
           if (!item) gateComplete(c);
         }
-        return { c, item, targets: resolveArtifactTargets(parsed, c.run) };
+        const privileged = isAssigned(rootOf(tx, c.run), actor);
+        return { c, item, targets: resolveArtifactTargets(parsed, c.run, { privileged }) };
       };
       const pre = await lock(() => guard(openTx()));
       const artifacts = await readArtifacts(cc, pre.targets, iso);
@@ -532,6 +557,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         if (c.st.status !== 'proof-submitted') refuse('NO_PENDING_PROOF', `step '${stepId}' has no pending proof (${c.st.status})`);
         if (c.st.submission.submittedBy.sessionId === actor.sessionId) refuse('SUBMITTER_CANNOT_ATTEST', 'the session that submitted the proof cannot attest to it');
         if (c.st.attestations.some((x) => x.actor.sessionId === actor.sessionId)) refuse('ALREADY_ATTESTED', 'you already gave your verdict on this proof');
+        if (c.st.attestations.length >= c.def.quorum.of) refuse('QUORUM_CLOSED', `all ${c.def.quorum.of} verdicts this quorum counts are in`);
         const att = { actor: actorRecord(actor), verdict, note, at: iso() };
         c.st.attestations.push(att);
         trail(c.st, actor, 'attested', { verdict, note });
@@ -561,7 +587,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         const item = locateItem(c, itemId);
         if (item ? item.status !== 'accepted' : c.st.status !== 'done') {
           const status = item ? item.status : c.st.status;
-          refuse('INVALID_TRANSITION', item ? `item '${itemId}' is ${status}, not accepted` : `step '${stepId}' is ${status}, not done`, { status });
+          refuse('INVALID_TRANSITION', item ? `item '${itemId}' is ${status}, not accepted` : `step '${stepId}' is ${status}, not done`, item ? { status, itemId } : { status });
         }
         const reason = reqText(a.reason, 'reason', L.REASON_MAX_CHARS);
         if (item) {
@@ -595,7 +621,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         gateBegin(c);
         gateComplete(c);
         if (c.def.artifactsRequired && !(Array.isArray(a.artifacts) && a.artifacts.length > 0)) refuse('ARTIFACTS_REQUIRED', `step '${stepId}' requires at least one artifact with its proof`);
-        return { c, targets: resolveArtifactTargets(parseArtifacts(a.artifacts), c.run) };
+        return { c, targets: resolveArtifactTargets(parseArtifacts(a.artifacts), c.run, { privileged: true }) };
       };
       const pre = await lock(() => guard(openTx()));
       const artifacts = await readArtifacts(cc, pre.targets, iso);
@@ -605,7 +631,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         complete(c.st, makeSubmission(proof, artifacts, actor), actor, 'signed-off');
         settle(tx, c.run);
         const tail = c.run.status === 'done' ? '; the run is now done' : '';
-        notifier.enqueue(c.run.id, stepId, `[code-protocol] A human signed off step "${c.def.title}" in run "${c.run.title}" (${c.run.id})${tail}. Read it with code-protocol__get_run.`);
+        notifier.enqueue(c.run.id, stepId, `[code-protocol] A human signed off step "${messageTitle(c.def.title)}" in run "${messageTitle(c.run.title)}" (${c.run.id})${tail}. Read it with code-protocol__get_run.`);
         return { runId: c.run.id, stepId };
       });
       notifier.kick();
@@ -664,6 +690,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     const st = run?.steps[started.stepId];
     if (!st?.check || st.check.status !== 'running' || st.check.startedAt !== started.startedAt) return null;
     const idx = G.stepIndex(run).get(started.stepId);
+    dropOutputTails(st.trail);
     st.check = { ...st.check, ...result, finishedAt: iso() };
     trail(st, PLUGIN, 'check-finished', { check: st.check });
     if (result.status === 'passed' && canComplete(run, idx.phase, idx.def)) {
@@ -671,8 +698,8 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     }
     settle(tx, run);
     if (!ctx.awaiting) {
-      const outcome = `${result.status} (${result.exitCode !== null ? `exit ${result.exitCode}` : result.code})`;
-      notifier.enqueue(run.id, started.stepId, `[code-protocol] Command check "${idx.def.title}" in run "${run.title}" (${run.id}) ${outcome}. Read it with code-protocol__get_run.`);
+      const outcome = `${result.status} (${Number.isInteger(result.exitCode) ? `exit ${result.exitCode}` : result.code ?? 'no exit code'})`;
+      notifier.enqueue(run.id, started.stepId, `[code-protocol] Command check "${messageTitle(idx.def.title)}" in run "${messageTitle(run.title)}" (${run.id}) ${outcome}. Read it with code-protocol__get_run.`);
     }
     return { runId: run.id, stepId: started.stepId };
   }

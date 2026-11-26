@@ -15,6 +15,9 @@ The behaviour behind these contracts is in [features.md](features.md). Every num
 - The rule lives in `actorFromCaller` in `src/identity.js`. The backend enforces every sign-off rule on the actor. Tool `audience` only steers which tools a session is offered.
 - **Identity is advisory.** cc's `/mcp` has no auth, so any local process can claim any `caller`.
 - **The HTTP API acts as the human, unauthenticated.** Anything that can reach it through cc's proxy (`$CONDUCTOR_URL/plugins/code-protocol/api/…`) can perform a human sign-off, a reopen, or an assignment.
+- **The HTTP API is equivalent to running commands on the host.** It can author a protocol with any `command.shell`, start a run of it (`POST /api/runs`) and run the check (`POST …/check`). That command runs through cc exec in any project the caller names.
+- **`conductorSessionId` is not checked against live sessions.** `POST /api/runs` and `PATCH /api/runs/:id` store any string. A wrong id only means conductor messages wait, then expire after `NOTIFY_UNASSIGNED_TTL_MS`, or fail to send.
+- **Artifact scope:** a worker's file artifacts must target the run's own project/worktree (`ARTIFACT_TARGET_FORBIDDEN` otherwise). The assigned conductor and a human may name any project/worktree.
 
 ## MCP tools
 
@@ -40,7 +43,8 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
   - list tools: one line per row;
   - `get_run`: a header, then `## <phase> [status]` and one `[status] <stepId> — <title> (<type>)` line per step, with hints. Proof previews are cut to `TEXT_PROOF_PREVIEW_CHARS`;
   - `get_run` with `stepId`: the full trail, proof printed in full;
-  - step mutations: `step <id>: <status> · run <status> (<done>/<total> steps)`.
+  - step mutations: `step <id>: <status>[ · check <check status>[ (exit <n>|<code>)]][ · child run <runId>] · run <run status> (<done>/<total> steps)`. The check part appears on command steps that have a check, and the child-run part on sub-protocol steps that have started one;
+  - every text reply has C0/C1 control characters removed (ANSI escapes included), keeping newline and tab (`terminalSafe` in `src/views.js`). json replies carry the stored strings unchanged.
 - **Errors:**
   - A missing `tool` or a bad `format` → HTTP 400 `{error}`.
   - An unknown tool → 200 `{error, code:"TOOL_UNKNOWN"}`.
@@ -49,21 +53,22 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
 
 ### Refusal order per operation
 
-Every run/step operation checks arguments first (`INVALID_ARGUMENT`), then refuses in this order:
+Each operation refuses at the first failing check, in this order (`INVALID_ARGUMENT` marks where argument checks run):
 
 | Operation | Order |
 |---|---|
-| `start_run` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `PROTOCOL_UNKNOWN`, `INVALID_ARGUMENT` (title/project/worktree) |
-| `claim_run` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `RUN_UNKNOWN`, `ASSIGNED_ELSEWHERE` (details `{conductorSessionId}`) |
+| `start_run` (MCP) / `POST /api/runs` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR` (MCP), `PROTOCOL_UNKNOWN`, `INVALID_ARGUMENT` (title, project, worktree, conductorSessionId) |
+| `claim_run` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `INVALID_ARGUMENT` (force), `RUN_UNKNOWN`, `ASSIGNED_ELSEWHERE` (details `{conductorSessionId}`) |
 | `start_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `PHASE_LOCKED`, `INVALID_TRANSITION` |
-| `submit_proof` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `WRONG_STEP_TYPE` (command), `DERIVED_STEP` (subprotocol), `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `PHASE_LOCKED` (from open), `INVALID_TRANSITION`, `CHECKLIST_INCOMPLETE` (details `{pending}`), `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`; with `accept:true`: `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (details `{pending}`); then `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
-| `review_proof` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE`/`ITEM_UNKNOWN` (itemId), `NO_PENDING_PROOF`; reject: `INVALID_ARGUMENT` (no reason); accept: `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (item acceptance is not gated) |
-| `attest` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_WORKER`, `WRONG_STEP_TYPE`, `NO_PENDING_PROOF`, `SUBMITTER_CANNOT_ATTEST`, `ALREADY_ATTESTED` |
-| `run_check` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `CHECK_RUNNING`, `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `TARGET_MISSING` |
-| `reopen_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `NOT_ASSIGNED_CONDUCTOR` (MCP only), `DERIVED_STEP`, `WRONG_STEP_TYPE`/`ITEM_UNKNOWN`, `INVALID_TRANSITION` (details `{status}`), `INVALID_ARGUMENT` (no reason) |
-| human sign-off (HTTP) | `INVALID_ARGUMENT` (no proof), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`, `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
+| `submit_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (proof, accept, itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `WRONG_STEP_TYPE` (command), `DERIVED_STEP` (subprotocol), `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `PHASE_LOCKED` (from open), `INVALID_TRANSITION` (step, then item), `CHECKLIST_INCOMPLETE` (details `{pending}`), `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`; with `accept:true`: `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (details `{pending}`; not for an item); then per file artifact `TARGET_MISSING`, `ARTIFACT_TARGET_FORBIDDEN`; then `ARTIFACT_UNREADABLE` |
+| `review_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (verdict, itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `NO_PENDING_PROOF`; reject: `INVALID_ARGUMENT` (reason); accept of a step: `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (item acceptance is not gated) |
+| `attest` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (verdict, note), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_WORKER`, `WRONG_STEP_TYPE`, `NO_PENDING_PROOF`, `SUBMITTER_CANNOT_ATTEST`, `ALREADY_ATTESTED`, `QUORUM_CLOSED` |
+| `run_check` / `POST …/check` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY` (MCP), `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `CHECK_RUNNING`, `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `TARGET_MISSING` |
+| `reopen_step` / `POST …/reopen` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `NOT_ASSIGNED_CONDUCTOR` (MCP), `DERIVED_STEP`, `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `INVALID_TRANSITION` (details `{status}`, plus `itemId` for an item), `INVALID_ARGUMENT` (reason) |
+| `POST …/signoff` | `INVALID_ARGUMENT` (proof), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`, `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
+| `PATCH /api/runs/:id` | `INVALID_ARGUMENT` (body keys), `RUN_UNKNOWN`, `INVALID_ARGUMENT` (values) |
 
-`INVALID_TRANSITION` carries `details.status` (and `itemId` for an item).
+`INVALID_TRANSITION` carries `details.status`, plus `details.itemId` when the refusal is about a checklist item.
 
 ## Views
 
@@ -90,7 +95,8 @@ Built in `src/views.js` and shared by MCP and HTTP.
   - `{kind:"content", label, text}`.
 - `CheckResult`:
   - fields: `{status: running|passed|failed, command, target:{project, worktree}, startedAt, startedBy, finishedAt, exitCode, code, error, durationMs, stdoutTail, stderrTail, stdoutBytes, stderrBytes, truncated:{stdout, stderr}}`;
-  - `code` is null, `EXEC_TIMEOUT`, `EXEC_OUTPUT_TOO_LARGE`, `INTERRUPTED`, `CONDUCTOR_UNAVAILABLE`, or any other cc refusal code (for example `PROJECT_UNKNOWN`).
+  - `code` is null, `EXEC_TIMEOUT`, `EXEC_OUTPUT_TOO_LARGE`, `EXEC_NO_EXIT_CODE` (cc answered 200 without an integer exit code: the process died on a signal), `INTERRUPTED`, `CONDUCTOR_UNAVAILABLE`, or any other cc refusal code (for example `PROJECT_UNKNOWN`);
+  - only a step's latest CheckResult keeps its output. Every earlier check in the trail (`check-finished`, and a pass's copy inside `done` / `reopened` entries) has `stdoutTail` and `stderrTail` set to `null`; its exit code, code, timing and byte counts stay.
 - `TrailEntry = {at, actor, event, itemId?, …}`. The events:
 
 | Event | Payload |
@@ -98,17 +104,17 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | `started` | — |
 | `submitted`, `accepted`, `signed-off`, `done` | `submission` |
 | `rejected` | `reason`, `submission` |
-| `attested` | `verdict`, `note` |
+| `attested` | `verdict`, `note` (at most `quorum.of` per submission) |
 | `quorum-failed` | `reason`, `submission`, `attestations` |
 | `check-started` | `command`, `target` |
 | `check-finished` | `check` |
 | `reopened` | `reason`, `cascadeFrom?`, `signoff` (or `submission` for an item) |
 | `child-run-started` | `childRunId` |
-| `notify-failed` | `text`, `attempts`, `lastError` |
+| `notify-failed` | `text`, `attempts`, `lastError` (send failures, or `no conductor was assigned within …`) |
 
 ## HTTP API
 
-- JSON in and out under `/api`. The body limit is 1 MB.
+- JSON in and out under `/api`. The body limit is `HTTP_BODY_MAX_BYTES`; a larger body is 413.
 - Success: 200; 201 on create, 202 on check start, 204 on delete.
 - Refusal: `{error, code, details?}` with the status from the table below.
 - A malformed JSON body → 400 `INVALID_ARGUMENT`. An unknown `/api` route → 404 `NOT_FOUND`.
@@ -125,7 +131,7 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | `GET /api/runs` | `?status=active\|done\|all` (default `active`) | `{runs:[RunBrief]}` |
 | `POST /api/runs` | `{protocolId, title?, project?, worktree?, conductorSessionId?}` | 201 `{run: RunView}` |
 | `GET /api/runs/:id` | — | `{run: RunView with every step's trail + definition}` |
-| `PATCH /api/runs/:id` | any of `{title, project, worktree, conductorSessionId}`; `project`, `worktree`, `conductorSessionId` may be null | `{run: RunBrief}`. `conductorSessionId` applies to the run tree's root. |
+| `PATCH /api/runs/:id` | any of `{title, project, worktree, conductorSessionId}`; `project`, `worktree`, `conductorSessionId` may be null | `{run: RunBrief}`. `conductorSessionId` applies to the run tree's root and is not checked against live sessions. A changed `project`/`worktree` retargets later command checks of steps without their own `command.project`, and later file artifacts. |
 | `DELETE /api/runs/:id` | — | 204. Deletes the run, its descendants and their queued messages. `CHILD_RUN` for a child run. |
 | `POST /api/runs/:id/steps/:stepId/signoff` | `{proof, artifacts?}` | `{run: RunBrief, step: StepView}`. Human steps only. Queues the conductor message. |
 | `POST /api/runs/:id/steps/:stepId/reopen` | `{reason, itemId?}` | `{run, step}` |
@@ -138,6 +144,8 @@ Built in `src/views.js` and shared by MCP and HTTP.
 `GET /api/events` is `text/event-stream`:
 
 - It opens with `: connected` and sends a `: keepalive` comment every 25 s.
+- At most `SSE_MAX_CLIENTS` streams are open at once; one more is refused 503 `TOO_MANY_STREAMS`.
+- A client that stops reading (a write that cannot be buffered) is disconnected; reconnect and re-read state.
 - After every committed change it sends `data: {"type":"protocol"|"run","id":"…"}`, adding `"deleted":true` when the record was deleted.
 - Read the changed record through the routes above.
 
@@ -148,11 +156,12 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | Status | Codes |
 |---|---|
 | 400 | `INVALID_ARGUMENT`, `DEFINITION_INVALID`, `ARTIFACT_INVALID`, `ARTIFACTS_REQUIRED` |
-| 403 | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `NOT_ASSIGNED_CONDUCTOR`, `NOT_WORKER`, `HUMAN_ONLY`, `SUBMITTER_CANNOT_ATTEST` |
+| 403 | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `NOT_ASSIGNED_CONDUCTOR`, `NOT_WORKER`, `HUMAN_ONLY`, `SUBMITTER_CANNOT_ATTEST`, `ARTIFACT_TARGET_FORBIDDEN` (details `{index, project, worktree}`) |
 | 404 | `PROTOCOL_UNKNOWN`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `ITEM_UNKNOWN` |
-| 409 | `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `INVALID_TRANSITION`, `NO_PENDING_PROOF`, `ALREADY_ATTESTED`, `CHECKLIST_INCOMPLETE`, `CHECK_RUNNING`, `WRONG_STEP_TYPE`, `DERIVED_STEP`, `ASSIGNED_ELSEWHERE`, `REVISION_CONFLICT`, `PROTOCOL_IN_USE`, `CHILD_RUN`, `TARGET_MISSING` |
-| 422 | `ARTIFACT_UNREADABLE` (details `{index, path, code?}`) |
+| 409 | `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `INVALID_TRANSITION`, `NO_PENDING_PROOF`, `ALREADY_ATTESTED`, `QUORUM_CLOSED`, `CHECKLIST_INCOMPLETE`, `CHECK_RUNNING`, `WRONG_STEP_TYPE`, `DERIVED_STEP`, `ASSIGNED_ELSEWHERE`, `REVISION_CONFLICT`, `PROTOCOL_IN_USE`, `CHILD_RUN`, `TARGET_MISSING` |
+| 422 | `ARTIFACT_UNREADABLE` (details `{index, path, reason, code?}`) |
 | 502 | `CONDUCTOR_UNAVAILABLE` |
+| 503 | `TOO_MANY_STREAMS` |
 | 500 | `INTERNAL` |
 
 ## Protocol definition schema
@@ -207,25 +216,37 @@ A failed validation → `DEFINITION_INVALID` with `details.errors:[{path, code, 
 
 - `{path, lines?, project?, worktree?}`:
   - `path` is relative to the project or worktree: no leading `/`, no `\`, no NUL, no `..` segment, ≤ `PATH_MAX_CHARS`;
-  - `lines` is `"N"` or `"A-B"` with 1 ≤ A ≤ B and at most `SNAPSHOT_MAX_LINES` lines.
-- `{content, label?}`: `content` is non-empty and ≤ `CONTENT_ARTIFACT_MAX_CHARS`.
+  - `lines` is `"N"` or `"A-B"` with 1 ≤ A ≤ B, safe integers, and at most `SNAPSHOT_MAX_LINES` lines;
+  - `project`/`worktree` other than the run's target are allowed only for the assigned conductor and humans (`ARTIFACT_TARGET_FORBIDDEN`).
+- `{content, label?}`: `content` is non-empty and ≤ `CONTENT_ARTIFACT_MAX_CHARS`; all content artifacts of one submission total ≤ `CONTENT_ARTIFACTS_TOTAL_MAX_CHARS`.
 
 Anything else → `ARTIFACT_INVALID` (details `{index, message}`).
 
-Verification runs through cc exec. The argv form has a `ARTIFACT_EXEC_TIMEOUT_MS` timeout.
+Every file artifact is verified on the target system through cc exec, never with local file calls, so it holds for remote systems too:
 
-| Artifact | Command | Refused with `ARTIFACT_UNREADABLE` when |
-|---|---|---|
-| with `lines` | `sed -n A,Bp ./<path>` | non-zero exit or empty output |
-| without `lines` | `test -f ./<path>` | non-zero exit |
+- argv `["sh", "-c", READ_SCRIPT, "sh", <path>, <A or "">, <B or "">]` (`READ_SCRIPT` in `src/artifacts.js`), run in the target root, timeout `ARTIFACT_EXEC_TIMEOUT_MS`;
+- the script resolves the root (`pwd -P`) and the path (`realpath -m`, following every symlink), and refuses unless the resolved path lies under the resolved root and is a readable regular file;
+- with `lines` it prints them with `sed -n A,Bp`.
 
-A line snapshot is clipped to `SNAPSHOT_MAX_BYTES` (`truncated:true`).
+The target system needs a POSIX `sh` and a `realpath` that supports `-m` (GNU coreutils).
+
+A refusal is `ARTIFACT_UNREADABLE` with `details.reason`:
+
+| Reason | When |
+|---|---|
+| `the path resolves outside the project/worktree root` | a symlink (file or directory) leads out of the root |
+| `not a regular file (missing, a directory or a special file)` | nothing there, or not a file |
+| `the file is not readable` | no read permission |
+| `the target root cannot be resolved` / `the path cannot be resolved` / `the file cannot be read` | the script failed at that stage |
+| `<cc code>: <cc error>` | cc refused the exec (for example `PROJECT_UNKNOWN`); `details.code` is the cc code |
+
+An empty line range (past the end of the file) is also `ARTIFACT_UNREADABLE`. A line snapshot is clipped to `SNAPSHOT_MAX_BYTES` (`truncated:true`).
 
 ## cc routes used
 
 | Route | Env var | Use |
 |---|---|---|
-| `POST $CONDUCTOR_URL/api/exec` | `CONDUCTOR_URL` | Command checks (`shell`, `timeoutMs`, `maxOutputBytes: COMMAND_MAX_OUTPUT_BYTES`; fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`) and artifact reads (`argv`) |
+| `POST $CONDUCTOR_URL/api/exec` | `CONDUCTOR_URL` | Command checks (`shell`, `timeoutMs`, `maxOutputBytes: COMMAND_MAX_OUTPUT_BYTES`; fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`) and artifact reads (`argv`, `maxOutputBytes: ARTIFACT_EXEC_MAX_OUTPUT_BYTES`) |
 | `POST $CONDUCTOR_MCP_URL/tools/send_prompt` | `CONDUCTOR_MCP_URL` | Conductor messages `{sessionId, text}`. Delivered = HTTP 200 with no `ok:false`, `code` or `error`. |
 | `GET $CONDUCTOR_URL/api/instances` | `CONDUCTOR_URL` | `/api/conductors`: rows with `project === ".conduct"` whose `status` is not `exited` or `crashed` |
 

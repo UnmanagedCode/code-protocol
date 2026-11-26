@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -74,6 +75,18 @@ export async function fakeCc() {
   };
 }
 
+// A fake exec handler that really runs `argv` on this machine, in the temp dir
+// `roots` maps `<project>/<worktree or empty>` to — the artifact read script then
+// meets real files and symlinks. An unmapped target answers PROJECT_UNKNOWN.
+export function localExec(roots) {
+  return (body) => {
+    const cwd = roots[`${body.project}/${body.worktree ?? ''}`];
+    if (!cwd) return { status: 404, json: { error: `unknown project ${body.project}`, code: 'PROJECT_UNKNOWN' } };
+    const r = spawnSync(body.argv[0], body.argv.slice(1), { cwd, encoding: 'utf8', timeout: 5000 });
+    return { status: 200, json: { exitCode: r.status, stdout: r.stdout, stderr: r.stderr, encoding: 'utf8', durationMs: 1 } };
+  };
+}
+
 // ---- engine wiring ----
 // A fake clock (advance with clock.tick(ms)) and a recording scheduler (run the
 // queued callbacks with sched.runAll()) replace real time.
@@ -105,8 +118,8 @@ export async function makeEngine({ dataDir, cc, clock = fakeClock(), sched = fak
 export const quietLog = { warn() {}, error() {}, log() {} };
 
 // Starts the HTTP server on port 0 around an engine; returns {url, close}.
-export async function startServer(h, { uiDir } = {}) {
-  const server = createServer({ engine: h.engine, cc: h.ccClient, ...(uiDir ? { uiDir } : {}) });
+export async function startServer(h, { uiDir, sseMaxClients } = {}) {
+  const server = createServer({ engine: h.engine, cc: h.ccClient, ...(uiDir ? { uiDir } : {}), ...(sseMaxClients ? { sseMaxClients } : {}), log: quietLog });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${server.address().port}`;
   const close = () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); });

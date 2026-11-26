@@ -106,3 +106,30 @@ test('caller identity reaches the engine: a .conduct caller is a conductor, othe
   assert.equal((await call('list_runs', {}, ANON)).structured.runs.length, 1, 'reads allow anonymous callers');
   assert.equal((await call('submit_proof', { runId: run.id, stepId: 'a', proof: 'x', accept: true }, WORKER_A)).code, 'NOT_ASSIGNED_CONDUCTOR');
 });
+
+test('text replies strip C0/C1 control characters except newline and tab; json keeps them', async () => {
+  const { h, call } = await setup();
+  const p = await h.engine.createProtocol(protocolBody([phase('one', [step('a', 'freeform', { title: 'Title\u001b]0;pwned\u0007' })])]));
+  const { structured: { run } } = await call('start_run', { protocolId: p.id });
+  const proof = 'line one\n\tindented \u001b[2J\u009bcleared\r';
+  await call('submit_proof', { runId: run.id, stepId: 'a', proof }, WORKER_A);
+  for (const args of [{ runId: run.id }, { runId: run.id, stepId: 'a' }]) {
+    const { text } = await call('get_run', args, CONDUCTOR, 'text');
+    assert.doesNotMatch(text, /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/);
+    assert.match(text, /Title\]0;pwned/);
+  }
+  const { text } = await call('get_run', { runId: run.id, stepId: 'a' }, CONDUCTOR, 'text');
+  assert.match(text, /line one\n\s+\tindented \[2Jcleared/);
+  const json = await call('get_run', { runId: run.id, stepId: 'a' });
+  assert.equal(json.structured.step.submission.proof, proof, 'json is untouched');
+});
+
+test('an unexpected throw is INTERNAL with a fixed message; the detail goes to the log only', async () => {
+  const h = await makeEngine();
+  const logged = [];
+  const mcp = createMcp({ ...h.engine, listProtocols() { throw new Error('secret detail'); } }, { log: { error: (...a) => logged.push(a) } });
+  const r = await mcp.handle({ tool: 'list_protocols', arguments: {}, caller: CONDUCTOR, format: 'json' });
+  assert.equal(r.body.code, 'INTERNAL');
+  assert.doesNotMatch(r.body.error, /secret detail/);
+  assert.match(String(logged[0][1]), /secret detail/);
+});

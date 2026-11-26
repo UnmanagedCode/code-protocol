@@ -1,7 +1,12 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { HTTP_STATUS } from '../src/errors.js';
-import { CONDUCTOR, WORKER_A, actor, api, cleanup, makeEngine, phase, protocolBody, startServer, step } from './_helpers.mjs';
+import { ANON, CONDUCTOR, OTHER_CONDUCTOR, WORKER_A, WORKER_B, WORKER_C, actor, api, cleanup, makeEngine, phase, protocolBody, startServer, step } from './_helpers.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 afterEach(cleanup);
 
@@ -84,31 +89,124 @@ test('PATCH assigns the run tree root; DELETE of a child run is CHILD_RUN', asyn
   assert.equal((await call('GET', `/runs/${childRunId}`)).status, 404, 'descendants are deleted with the root');
 });
 
-test('each refusal code maps to its documented HTTP status', async () => {
-  const { call } = await setup();
-  const p = (await call('POST', '/protocols', protocolBody([phase('one', [step('a'), step('ok', 'human', { artifactsRequired: true })]), phase('two', [step('late', 'human')])]))).json.protocol;
-  const runId = (await call('POST', '/runs', { protocolId: p.id })).json.run.id;
-  const cases = [
-    [await call('GET', '/runs/r-0000000000'), 'RUN_UNKNOWN'],
-    [await call('GET', '/protocols/p-0000000000'), 'PROTOCOL_UNKNOWN'],
-    [await call('POST', `/runs/${runId}/steps/nope/signoff`, { proof: 'x' }), 'STEP_UNKNOWN'],
-    [await call('POST', `/runs/${runId}/steps/a/signoff`, { proof: 'x' }), 'WRONG_STEP_TYPE'],
-    [await call('POST', `/runs/${runId}/steps/late/signoff`, { proof: 'x' }), 'PHASE_LOCKED'],
-    [await call('POST', `/runs/${runId}/steps/ok/signoff`, { proof: 'x' }), 'ARTIFACTS_REQUIRED'],
-    [await call('POST', `/runs/${runId}/steps/ok/signoff`, { proof: 'x', artifacts: [{ path: '/abs' }] }), 'ARTIFACT_INVALID'],
-    [await call('POST', `/runs/${runId}/steps/ok/signoff`, {}), 'INVALID_ARGUMENT'],
-    [await call('POST', `/runs/${runId}/steps/a/reopen`, { reason: 'x' }), 'INVALID_TRANSITION'],
-    [await call('POST', `/runs/${runId}/steps/ok/signoff`, { proof: 'x', artifacts: [{ path: 'f' }] }), 'TARGET_MISSING'],
-    [await call('POST', '/runs', { protocolId: 'p-0000000000' }), 'PROTOCOL_UNKNOWN'],
-    [await call('PATCH', `/runs/${runId}`, { colour: 'red' }), 'INVALID_ARGUMENT'],
-  ];
-  for (const [res, code] of cases) {
-    assert.equal(res.json.code, code);
-    assert.equal(res.status, HTTP_STATUS[code], `${code} → ${HTTP_STATUS[code]}`);
+// The status table in docs/protocol.md ("Refusal codes → HTTP status"): code → status.
+function documentedStatuses() {
+  const doc = readFileSync(path.join(ROOT, 'docs', 'protocol.md'), 'utf8');
+  const section = doc.slice(doc.indexOf('### Refusal codes → HTTP status'));
+  const table = section.slice(0, section.indexOf('\n## '));
+  const out = {};
+  for (const m of table.matchAll(/^\| (\d{3}) \| (.*) \|$/gm)) {
+    for (const t of m[2].matchAll(/`([A-Z_]+)`/g)) out[t[1]] = Number(m[1]);
   }
-  const malformed = await fetch(`${(await setup()).s.url}/api/protocols`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{oops' });
-  assert.equal(malformed.status, 400);
-  assert.equal((await malformed.json()).code, 'INVALID_ARGUMENT');
+  return out;
+}
+
+test('the documented refusal-status table equals HTTP_STATUS, code for code', () => {
+  assert.deepEqual(documentedStatuses(), { ...HTTP_STATUS });
+});
+
+test('every refusal code is driven through the HTTP API or POST /api/mcp, and each HTTP refusal answers its documented status', async () => {
+  const documented = documentedStatuses();
+  const { h, call } = await setup();
+  const seen = new Set();
+  const viaHttp = (res, code) => {
+    assert.equal(res.json?.code, code, `expected ${code}, got ${JSON.stringify(res.json)}`);
+    assert.equal(res.status, documented[code], `${code} answers ${documented[code]}`);
+    seen.add(code);
+  };
+  const mcp = async (tool, args, caller, code) => {
+    const res = await call('POST', '/mcp', { tool, arguments: args, caller, format: 'json' });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.code, code, `${tool}: expected ${code}, got ${JSON.stringify(res.json)}`);
+    seen.add(code);
+  };
+
+  let releaseCheck;
+  h.cc.setExec((body) => (body.argv
+    ? { status: 200, json: { exitCode: 93, stdout: '', stderr: '', durationMs: 1 } }
+    : new Promise((r) => { releaseCheck = () => r({ status: 200, json: { exitCode: 0, stdout: '', stderr: '', durationMs: 1 } }); })));
+  const child = (await call('POST', '/protocols', protocolBody([phase('x', [step('inner')])], 'Child'))).json.protocol;
+  const p = (await call('POST', '/protocols', protocolBody([
+    phase('one', [
+      step('a'), step('f'), step('ok', 'human', { artifactsRequired: true }), step('dep', 'human', { dependsOn: ['a'] }),
+      step('cl', 'checklist', { items: [{ id: 'x', text: 'X' }] }), step('s', 'subprotocol', { protocolId: child.id }),
+      step('t', 'command', { command: { shell: 'true' } }), step('q', 'quorum', { quorum: { required: 2, of: 3 } }),
+      step('q1', 'quorum', { quorum: { required: 1, of: 1 }, dependsOn: ['a'] }),
+    ]),
+    phase('two', [step('late', 'human')]),
+  ]))).json.protocol;
+  const runId = (await call('POST', '/runs', { protocolId: p.id, project: 'demo', conductorSessionId: CONDUCTOR.sessionId })).json.run.id;
+  const bare = (await call('POST', '/runs', { protocolId: p.id })).json.run.id;
+  const st = (stepId, verb) => `/runs/${runId}/steps/${stepId}/${verb}`;
+
+  // HTTP-reachable refusals.
+  viaHttp(await call('PATCH', `/runs/${runId}`, { colour: 'red' }), 'INVALID_ARGUMENT');
+  viaHttp(await call('POST', '/protocols', { name: '', phases: [] }), 'DEFINITION_INVALID');
+  viaHttp(await call('POST', st('ok', 'signoff'), { proof: 'x', artifacts: [{ path: '/abs' }] }), 'ARTIFACT_INVALID');
+  viaHttp(await call('POST', st('ok', 'signoff'), { proof: 'x' }), 'ARTIFACTS_REQUIRED');
+  viaHttp(await call('GET', '/protocols/p-0000000000'), 'PROTOCOL_UNKNOWN');
+  viaHttp(await call('GET', '/runs/r-0000000000'), 'RUN_UNKNOWN');
+  viaHttp(await call('POST', st('nope', 'signoff'), { proof: 'x' }), 'STEP_UNKNOWN');
+  viaHttp(await call('POST', st('cl', 'reopen'), { itemId: 'ghost', reason: 'x' }), 'ITEM_UNKNOWN');
+  viaHttp(await call('POST', st('late', 'signoff'), { proof: 'x' }), 'PHASE_LOCKED');
+  viaHttp(await call('POST', st('dep', 'signoff'), { proof: 'x' }), 'DEPS_INCOMPLETE');
+  viaHttp(await call('POST', st('a', 'reopen'), { reason: 'x' }), 'INVALID_TRANSITION');
+  viaHttp(await call('POST', st('a', 'signoff'), { proof: 'x' }), 'WRONG_STEP_TYPE');
+  viaHttp(await call('POST', st('s', 'reopen'), { reason: 'x' }), 'DERIVED_STEP');
+  viaHttp(await call('PUT', `/protocols/${p.id}`, { ...protocolBody([phase('one', [step('a')])]), revision: 99 }), 'REVISION_CONFLICT');
+  viaHttp(await call('DELETE', `/protocols/${child.id}`), 'PROTOCOL_IN_USE');
+  viaHttp(await call('POST', `/runs/${bare}/steps/t/check`), 'TARGET_MISSING');
+  viaHttp(await call('POST', st('ok', 'signoff'), { proof: 'x', artifacts: [{ path: 'missing.txt' }] }), 'ARTIFACT_UNREADABLE');
+  assert.equal((await call('POST', st('t', 'check'))).status, 202);
+  viaHttp(await call('POST', st('t', 'check')), 'CHECK_RUNNING');
+  releaseCheck();
+  await h.engine.idle();
+  await h.engine.startStep(runId, 's', actor(WORKER_A));
+  viaHttp(await call('DELETE', `/runs/${h.engine.getRun(runId).steps.s.childRunId}`), 'CHILD_RUN');
+
+  // MCP-only refusals, through the same HTTP endpoint cc forwards to.
+  await mcp('start_step', { runId, stepId: 'f' }, ANON, 'CALLER_ANONYMOUS');
+  await mcp('claim_run', { runId }, WORKER_A, 'NOT_CONDUCTOR');
+  await mcp('submit_proof', { runId, stepId: 'f', proof: 'p', accept: true }, WORKER_A, 'NOT_ASSIGNED_CONDUCTOR');
+  await mcp('submit_proof', { runId, stepId: 'ok', proof: 'p' }, WORKER_A, 'HUMAN_ONLY');
+  await mcp('submit_proof', { runId, stepId: 'f', proof: 'p', artifacts: [{ path: 'x', project: 'other' }] }, WORKER_A, 'ARTIFACT_TARGET_FORBIDDEN');
+  await mcp('review_proof', { runId, stepId: 'f', verdict: 'accept' }, CONDUCTOR, 'NO_PENDING_PROOF');
+  await mcp('submit_proof', { runId, stepId: 'cl', proof: 'final' }, WORKER_A, 'CHECKLIST_INCOMPLETE');
+  await mcp('claim_run', { runId }, OTHER_CONDUCTOR, 'ASSIGNED_ELSEWHERE');
+  await h.engine.submitProof(runId, 'q', { proof: 'q' }, actor(WORKER_A));
+  await mcp('attest', { runId, stepId: 'q', verdict: 'approve' }, CONDUCTOR, 'NOT_WORKER');
+  await mcp('attest', { runId, stepId: 'q', verdict: 'approve' }, WORKER_A, 'SUBMITTER_CANNOT_ATTEST');
+  await h.engine.attest(runId, 'q', { verdict: 'approve' }, actor(WORKER_B));
+  await mcp('attest', { runId, stepId: 'q', verdict: 'approve' }, WORKER_B, 'ALREADY_ATTESTED');
+  await h.engine.submitProof(runId, 'q1', { proof: 'q1' }, actor(WORKER_A));
+  await h.engine.attest(runId, 'q1', { verdict: 'approve' }, actor(WORKER_B));
+  await mcp('attest', { runId, stepId: 'q1', verdict: 'approve' }, WORKER_C, 'QUORUM_CLOSED');
+
+  // An unexpected throw: 500 INTERNAL over HTTP, with a fixed message.
+  const broken = await startServer({ ...h, engine: { ...h.engine, listProtocols() { throw new Error('secret detail'); } } });
+  const internal = await api(broken.url, 'GET', '/api/protocols');
+  viaHttp(internal, 'INTERNAL');
+  assert.doesNotMatch(internal.text, /secret detail/);
+
+  // A stream past the cap.
+  const capped = await startServer(h, { sseMaxClients: 1 });
+  const ac = new AbortController();
+  const first = await fetch(`${capped.url}/api/events`, { signal: ac.signal });
+  assert.equal(first.status, 200);
+  viaHttp(await api(capped.url, 'GET', '/api/events'), 'TOO_MANY_STREAMS');
+  ac.abort();
+
+  await h.cc.close();
+  viaHttp(await call('GET', '/conductors'), 'CONDUCTOR_UNAVAILABLE');
+
+  assert.deepEqual([...seen].sort(), Object.keys(HTTP_STATUS).sort(), 'every refusal code was driven');
+});
+
+test('a malformed JSON body is 400 INVALID_ARGUMENT', async () => {
+  const { s } = await setup();
+  const res = await fetch(`${s.url}/api/protocols`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{oops' });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, 'INVALID_ARGUMENT');
 });
 
 test('POST /api/mcp answers a cc forward envelope', async () => {

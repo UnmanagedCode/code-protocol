@@ -14,7 +14,7 @@ export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; fon
 const sendText = (res, status, text) => res.status(status).type('text/plain').send(text);
 
 // `uiDir` is injectable so tests can serve a fixture page.
-export function createServer({ engine, cc, uiDir = path.join(__dirname, 'ui') }) {
+export function createServer({ engine, cc, uiDir = path.join(__dirname, 'ui'), sseMaxClients, log = console }) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -22,7 +22,7 @@ export function createServer({ engine, cc, uiDir = path.join(__dirname, 'ui') })
     next();
   });
   // API first so /api/* is never shadowed by a static file.
-  app.use('/api', buildRoutes({ engine, cc }));
+  app.use('/api', buildRoutes({ engine, cc, sseMaxClients, log }));
   app.use(express.static(uiDir, { index: 'index.html' }));
   app.use((req, res) => sendText(res, 404, 'Not found'));
   // Express's own error page would replace the CSP; this keeps it.

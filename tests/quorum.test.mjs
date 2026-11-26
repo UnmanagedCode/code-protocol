@@ -71,12 +71,14 @@ test('quorum met while a dependency is open completes automatically once the dep
   assert.equal(h.engine.getRun(runId).status, 'done');
 });
 
-test('verdicts beyond the first M do not count against a met quorum', async () => {
+test('once M verdicts are counted further attestations are QUORUM_CLOSED, so attestations never grow past M', async () => {
   const h = await makeEngine();
   const { runId } = await quorumRun(h, { required: 1, of: 1 }, [step('pre')]);
   await h.engine.attest(runId, 'q', { verdict: 'approve' }, WB);
-  await h.engine.attest(runId, 'q', { verdict: 'object' }, WC);
-  assert.equal(stepOf(h, runId, 'q').status, 'proof-submitted');
+  await refused(h.engine.attest(runId, 'q', { verdict: 'object' }, WC), 'QUORUM_CLOSED');
+  const st = stepOf(h, runId, 'q');
+  assert.equal(st.attestations.length, 1);
+  assert.equal(st.trail.filter((e) => e.event === 'attested').length, 1);
   await h.engine.submitProof(runId, 'pre', { proof: 'pre done', accept: true }, C);
   assert.equal(stepOf(h, runId, 'q').status, 'done');
 });

@@ -16,14 +16,14 @@ The contracts are in [protocol.md](protocol.md) and the behaviour in [features.m
 | `src/validate.js` | `validateProtocol`: shape, ids, dependencies, cycles, sub-protocol references and cycles. |
 | `src/identity.js` | `actorFromCaller`, `HUMAN`, `PLUGIN`, `requireSession`, `requireConductor`, `isAssigned`. |
 | `src/gating.js` | Pure rules over a run: `phaseLocked`, `depsDone`, `phaseStatus`, `runDone`, `viewStatus`, `dependentsClosure`, `progress`, `quorumTally`. |
-| `src/engine.js` | Every operation, the transaction, `settle`, the reopen cascade and the command-check lifecycle. Emits `change` events. |
-| `src/artifacts.js` | Artifact parsing, target resolution, and verification plus line snapshots through cc exec. |
+| `src/engine.js` | Every operation, the transaction, `settle`, the reopen cascade and the command-check lifecycle. Emits `change` events. `messageTitle` flattens titles for conductor messages; `dropOutputTails` keeps output only on a step's latest check. |
+| `src/artifacts.js` | Artifact parsing (incl. the per-submission content budget), target resolution and scope (`ARTIFACT_TARGET_FORBIDDEN`), and verification plus line snapshots through `READ_SCRIPT` run by cc exec on the target system. |
 | `src/runner.js` | Command target resolution and `executeCheck`, which maps a cc exec response to a CheckResult and never throws. |
 | `src/cc.js` | cc client: `exec`, `sendPrompt` (never throws), `instances`. |
 | `src/notifier.js` | Persisted outbox and delivery to the run tree's assigned conductor. |
-| `src/views.js` | JSON views and text renderers, shared by MCP and HTTP. |
+| `src/views.js` | JSON views and text renderers, shared by MCP and HTTP. `terminalSafe` strips control characters from every MCP text reply. |
 | `src/mcp.js` | `createMcp(engine)`: the tool dispatch map → engine, format handling and refusal mapping. |
-| `src/routes.js` | `buildRoutes({engine, cc})`: the HTTP API, `POST /api/mcp` and SSE. |
+| `src/routes.js` | `buildRoutes({engine, cc, sseMaxClients})`: the HTTP API, `POST /api/mcp` and SSE (stream cap; a stream whose write cannot be buffered is destroyed). Unexpected errors answer a fixed message and are logged. |
 
 Dependency direction: `routes`/`mcp` → `views` + `engine` → `gating`, `validate`, `artifacts`, `runner`, `notifier`, `store` → `cc`, `mutex`. The engine never imports the HTTP or MCP layers.
 
@@ -59,7 +59,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 
 ### Outbox message
 
-`{id, runId, stepId, text, createdAt, attempts, lastError, nextAttemptAt}`. `nextAttemptAt` is epoch ms; 0 means now.
+`{id, runId, stepId, text, folded, createdAt, attempts, lastError, nextAttemptAt}`. At most one per run: `enqueue` replaces a pending message of the same run and sets `folded` to the number of messages it has absorbed (the wire text says so). `nextAttemptAt` is epoch ms; 0 means now.
 
 ## Locking and transactions
 
@@ -90,6 +90,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 2. **Execute** (outside the lock): `executeCheck` → `cc.exec` with the fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`. The exec promise is tracked in `inflight`, and `engine.idle()` awaits all of them.
 3. **Record** (`recordCheck`, inside the lock):
    - Ignore the result if the step's check is no longer the one started (matched on `startedAt`).
+   - `dropOutputTails`: null the tails of every check already in the step's trail.
    - Store the CheckResult and add `check-finished`.
    - A pass with the gate open completes the step.
    - Run `settle`.
@@ -104,7 +105,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 - `enqueue(runId, stepId, text)` appends to the outbox (inside the caller's lock). `kick()` starts a delivery pass. Passes never overlap: a kick during a pass schedules one more pass.
 - Each pass handles every message in turn:
   - The run is gone → drop the message.
-  - The run tree has no conductor → skip, without counting an attempt.
+  - The run tree has no conductor → skip, without counting an attempt, and arm a timer for its expiry; past `NOTIFY_UNASSIGNED_TTL_MS` since `createdAt` → remove it with a `notify-failed` trail entry.
   - `nextAttemptAt` is in the future → arm a retry timer.
   - Otherwise → `cc.sendPrompt(root.conductorSessionId, text)`:
     - delivered → remove the message;
@@ -126,8 +127,11 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
   - deletes `process.env.PROJECTS_ROOT` at import;
   - `freshDataDir()` creates a temp data dir per test, and `cleanup()` (in `afterEach`) closes fakes and servers, then removes the dirs;
   - `fakeCc()` is an in-process HTTP server on port 0 serving `POST /api/exec`, `POST /mcp/tools/send_prompt` and `GET /api/instances` from programmable handlers. Every request is recorded. A handler may return a held promise to model a long command;
+  - `localExec(roots)` is an exec handler that really runs the argv in a temp dir per target, so artifact tests exercise `READ_SCRIPT` against real files and symlinks;
   - `makeEngine()` is `buildApp` wired to a fake cc, a fake clock (`clock.tick`) and a recording scheduler (`sched.runAll`);
   - provides the callers `CONDUCTOR`, `OTHER_CONDUCTOR`, `WORKER_A/B/C`, `ANON`; the protocol builders `step`, `phase`, `protocolBody`, `startRunOf`; and the refusal assertion `refused(promise, code)`.
 - A restart is modelled by a second `makeEngine({dataDir})` on the same dir. No test boots `node server.js`. HTTP tests use `createServer` on port 0.
 - `tests/mcp.test.mjs` validates every json reply against the tool's manifest `outputSchema`, using `tests/_jsonSchemaSubset.mjs`, a port of cc's `src/mcp/jsonSchemaSubset.ts`.
+- `tests/routes.test.mjs` parses the status table in `docs/protocol.md`, requires it to equal `HTTP_STATUS`, and drives every code through HTTP or `POST /api/mcp`.
+- `tests/limits.test.mjs` pins that the worst-case submission body (every char JSON-escaped to 6 bytes) fits `HTTP_BODY_MAX_BYTES`.
 - `tests/manifest.test.mjs` re-checks the manifest against cc's flat input-schema subset (`checkSchemaSubset` in cc's `src/plugins/manifest.ts`) and pins `CHECK_WAIT_MS` < `mcp.timeoutMs` ≤ cc's `MCP_TIMEOUT_CAP`.

@@ -205,7 +205,7 @@
             "stepId": {"type":"string","description":"Step id within the run."},
             "itemId": {"type":"string","description":"Checklist item id."},
             "proof": {"type":"string","minLength":1,"maxLength":20000,"description":"What was done and how it meets the definition of done."},
-            "artifacts": {"type":"array","items":{"type":"object","description":"{path, lines?, project?, worktree?} or {content, label?}"},"description":"Evidence: file references (paths relative to the project/worktree) or stored content."},
+            "artifacts": {"type":"array","items":{"type":"object","description":"{path, lines?, project?, worktree?} or {content, label?}"},"description":"Evidence: file references (paths relative to the project/worktree; another project/worktree than the run's only for the assigned conductor) or stored content."},
             "accept": {"type":"boolean","default":false,"description":"Assigned conductor only: sign the proof off in the same act."}
           },
           "required": [
@@ -263,7 +263,7 @@
       },
       {
         "name": "attest",
-        "description": "Worker: give your verdict on a quorum step's pending proof — one per worker; the submitter cannot attest.",
+        "description": "Worker: give your verdict on a quorum step's pending proof — one per worker, until the quorum's M verdicts are in; the submitter cannot attest.",
         "audience": "worker",
         "inputSchema": {
           "type": "object",

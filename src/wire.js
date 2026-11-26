@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createEngine } from './engine.js';
 import { createNotifier } from './notifier.js';
+import { SSE_MAX_CLIENTS } from './limits.js';
 import { createStore } from './store.js';
 
 // Builds the plugin's state: store (loaded), notifier and engine sharing one
@@ -9,7 +10,8 @@ export function buildApp({ dataDir, cc, now = Date.now, schedule, checkWaitMs, l
   const store = createStore({ dataDir, now });
   store.load();
   const events = new EventEmitter();
-  events.setMaxListeners(0);
+  // One listener per SSE stream, plus headroom for the process's own.
+  events.setMaxListeners(SSE_MAX_CLIENTS + 8);
   const notifier = createNotifier({ store, cc, now, schedule, log, emit: (ev) => events.emit('change', ev) });
   const engine = createEngine({ store, cc, notifier, events, now, checkWaitMs });
   return { store, events, notifier, engine };

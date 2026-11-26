@@ -62,11 +62,17 @@ All limits live in `src/limits.js`.
 | Command output cap | `COMMAND_MAX_OUTPUT_BYTES` | 8 MiB; past it cc kills the command |
 | `run_check` wait window | `CHECK_WAIT_MS` | 100 s; a later result is messaged to the conductor |
 | Message retry / give-up | `NOTIFY_RETRY_MS` / `NOTIFY_MAX_ATTEMPTS` | 30 s / 20 attempts |
+| Message waiting for a conductor | `NOTIFY_UNASSIGNED_TTL_MS` | 7 days, then dropped |
+| HTTP body limit | `HTTP_BODY_MAX_BYTES` | 2 MiB |
 
 ## Known limitations
 
 - **Identity is advisory on MCP.** The plugin trusts the `caller` that cc forwards. cc's `/mcp` has no auth, so any local process can claim any session id.
 - **Identity is advisory on HTTP too.** Every HTTP route acts as the human. Anything that can reach the plugin's HTTP API through cc's proxy (`$CONDUCTOR_URL/plugins/code-protocol/api/…`) can therefore perform a human sign-off, a reopen or a reassignment, and that includes a worker session with `curl`.
+- **The HTTP API amounts to running commands on the host.** The same unauthenticated surface can author a protocol with any `command.shell`, start a run of it in any project and trigger the check. Treat access to the plugin's HTTP API as access to cc exec.
+- **Command targets follow the run.** A command step without its own `command.project` runs in the run's current project/worktree, which a human can change with `PATCH /api/runs/:id`.
+- **Assignments are not validated.** `conductorSessionId` is stored as given, never checked against live sessions; messages to a wrong id fail or wait until they expire.
+- **Artifact reads need GNU `realpath`.** The containment check runs `realpath -m` on the target system.
 - **Gating is advisory.** The plugin never blocks cc's own spawn or merge tools.
 - **Command output is a tail.** Only the last `OUTPUT_TAIL_BYTES` of each stream is stored. If a command writes more than `COMMAND_MAX_OUTPUT_BYTES`, cc kills it and returns no output, so the check fails (`EXEC_OUTPUT_TOO_LARGE`) with empty tails.
 - **Conductor messages arrive mid-turn.** A busy conductor gets each message as a mid-turn steer.

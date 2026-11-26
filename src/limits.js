@@ -6,6 +6,10 @@ export const PROOF_MAX_CHARS = 20000;
 export const REASON_MAX_CHARS = 4000;
 export const ARTIFACTS_MAX = 20;
 export const CONTENT_ARTIFACT_MAX_CHARS = 65536;
+// Total content-artifact text per submission. With PROOF_MAX_CHARS and the file
+// artifact fields it keeps the worst-case JSON body (every char escaped to 6
+// bytes) under HTTP_BODY_MAX_BYTES (tests/limits.test.mjs pins it).
+export const CONTENT_ARTIFACTS_TOTAL_MAX_CHARS = 131072;
 export const PATH_MAX_CHARS = 1024;
 export const SNAPSHOT_MAX_LINES = 500;
 export const SNAPSHOT_MAX_BYTES = 65536;
@@ -31,6 +35,10 @@ export const CHECK_WAIT_MS = 100000;
 // Conductor messaging
 export const NOTIFY_RETRY_MS = 30000;
 export const NOTIFY_MAX_ATTEMPTS = 20;
+// A message waiting this long for a run with no assigned conductor is dropped.
+export const NOTIFY_UNASSIGNED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// Run and step titles embedded in a message are cut to this many characters.
+export const MESSAGE_TITLE_MAX_CHARS = 80;
 // Deadline of every short cc call (send_prompt, instances).
 export const CC_TIMEOUT_MS = 5000;
 
@@ -44,3 +52,8 @@ export const TEXT_MAX_CHARS = 20000;
 
 // Text views
 export const TEXT_PROOF_PREVIEW_CHARS = 300;
+
+// HTTP API
+export const HTTP_BODY_MAX_BYTES = 2 * 1024 * 1024;
+// Concurrent GET /api/events streams; one more is refused TOO_MANY_STREAMS.
+export const SSE_MAX_CLIENTS = 32;

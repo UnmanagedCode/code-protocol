@@ -174,3 +174,43 @@ test('an unreachable cc records a failed check with CONDUCTOR_UNAVAILABLE', asyn
   const check = stepOf(h, runId, 't').check;
   assert.deepEqual([check.status, check.code], ['failed', 'CONDUCTOR_UNAVAILABLE']);
 });
+
+test('an exec 200 without an integer exit code is failed EXEC_NO_EXIT_CODE, and the conductor message names that code', async () => {
+  const h = await makeEngine();
+  h.cc.setExec(ok({ exitCode: null }));
+  const { runId } = await startRunOf(h, [phase('one', [cmd('t', { shell: 'killed' })])]);
+  await h.engine.runCheck(runId, 't', C, { wait: 0 });
+  await h.engine.idle();
+  await h.notifier.idle();
+  const check = stepOf(h, runId, 't').check;
+  assert.deepEqual([check.status, check.exitCode, check.code], ['failed', null, 'EXEC_NO_EXIT_CODE']);
+  const text = h.cc.prompts()[0].body.text;
+  assert.match(text, /failed \(EXEC_NO_EXIT_CODE\)/);
+  assert.doesNotMatch(text, /null/);
+});
+
+test('only the latest check keeps output tails: earlier check results in the trail keep exit code, code, timing and byte counts', async () => {
+  const h = await makeEngine();
+  const { runId } = await startRunOf(h, [phase('one', [cmd('t', { shell: 'npm test' })])]);
+  h.cc.setExec(ok({ exitCode: 1, stdout: 'first out', stderr: 'first err' }));
+  await h.engine.runCheck(runId, 't', W);
+  h.cc.setExec(ok({ stdout: 'second out' }));
+  await h.engine.runCheck(runId, 't', W);
+  await h.engine.reopen(runId, 't', { reason: 'flaky' }, C);
+  h.cc.setExec(ok({ stdout: 'third out' }));
+  await h.engine.runCheck(runId, 't', W);
+  const st = stepOf(h, runId, 't');
+  const finished = st.trail.filter((e) => e.event === 'check-finished').map((e) => e.check);
+  assert.equal(finished.length, 3);
+  for (const c of finished.slice(0, 2)) {
+    assert.deepEqual([c.stdoutTail, c.stderrTail], [null, null]);
+    assert.equal(typeof c.stdoutBytes, 'number');
+    assert.ok('exitCode' in c && 'durationMs' in c && 'code' in c);
+  }
+  assert.equal(finished[0].exitCode, 1);
+  assert.equal(finished[0].stdoutBytes, 'first out'.length);
+  assert.equal(finished[2].stdoutTail, 'third out');
+  assert.equal(st.check.stdoutTail, 'third out');
+  const json = JSON.stringify(st);
+  assert.doesNotMatch(json, /first out|first err|second out/);
+});
