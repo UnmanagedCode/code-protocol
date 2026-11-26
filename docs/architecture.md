@@ -133,7 +133,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 - `tests/_helpers.mjs`:
   - deletes `process.env.PROJECTS_ROOT` at import;
   - `freshDataDir()` creates a temp data dir per test, and `cleanup()` (in `afterEach`) closes fakes and servers, then removes the dirs;
-  - `fakeCc()` is an in-process HTTP server on port 0 serving `POST /api/exec`, `POST /mcp/tools/send_prompt` and `GET /api/instances` from programmable handlers. Every request is recorded. A handler may return a held promise to model a long command;
+  - `fakeCc()` is an in-process HTTP server on port 0 serving `POST /api/exec`, `POST /mcp/tools/send_prompt` and `GET /api/instances` from programmable handlers. Every request is recorded. A handler may return a held promise to model a long command. `setHost((req, res) => boolean)` is a raw hook consulted before any route: returning `true` means it answered (the harness uses it to serve cc's root files and proxy the plugin page);
   - `localExec(roots)` is an exec handler that really runs the argv in a temp dir per target, so artifact tests exercise `READ_SCRIPT` against real files and symlinks;
   - `makeEngine()` is `buildApp` wired to a fake cc, a fake clock (`clock.tick`) and a recording scheduler (`sched.runAll`);
   - provides the callers `CONDUCTOR`, `OTHER_CONDUCTOR`, `WORKER_A/B/C`, `ANON`; the protocol builders `step`, `phase`, `protocolBody`, `startRunOf`; and the refusal assertion `refused(promise, code)`.

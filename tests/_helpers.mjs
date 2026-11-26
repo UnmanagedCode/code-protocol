@@ -37,13 +37,16 @@ export const ANON = { sessionId: null, project: null };
 // ---- fake cc ----
 // An in-process HTTP server answering the cc routes the plugin calls, from
 // programmable handlers; every request is recorded as {method, path, body}.
-// Handlers return {status, json}; they may be async (a held exec).
+// Handlers return {status, json}; they may be async (a held exec). `setHost((req, res) => boolean)` is a
+// raw seam consulted first: returning true means it answered (a page host serving files or proxying).
 export async function fakeCc() {
   const requests = [];
   let exec = () => ({ status: 200, json: { exitCode: 0, stdout: '', stderr: '', encoding: 'utf8', durationMs: 5 } });
   let sendPrompt = () => ({ status: 200, json: { ok: true } });
   let instances = [];
+  let host = () => false;
   const server = http.createServer((req, res) => {
+    if (host(req, res)) return;
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', async () => {
@@ -71,6 +74,7 @@ export async function fakeCc() {
     setExec(fn) { exec = fn; },
     setSendPrompt(fn) { sendPrompt = fn; },
     setInstances(rows) { instances = rows; },
+    setHost(fn) { host = fn; },
     close,
   };
 }
