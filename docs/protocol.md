@@ -146,6 +146,12 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | `GET /api/conductors` | — | `{conductors:[{sessionId, displayLabel, status}]}`: live `.conduct` sessions from cc. `CONDUCTOR_UNAVAILABLE` when cc is unreachable. |
 | `GET /api/events` | — | SSE stream (below) |
 
+### Static UI
+
+- `GET /` serves the built page from `frontend/dist`, and its assets from `/` and `/assets/`. Only an allowlist is served (`ASSET_RE` in `server.js`): no `.map`, no dotfile, no `.vite/`, no symlink out of `frontend/dist`.
+- While `frontend/dist/index.html` is missing, `/` and `.html` paths answer a plain-text 503 `UI not built — run npm install`; every other non-API path is 404 (`/pluginBridge.js` and `/pluginTheme.css` included). `/api/health` stays up.
+- Every response, 404 and 503 included, carries `CSP` and `X-Content-Type-Options: nosniff`.
+
 ### SSE events
 
 `GET /api/events` is `text/event-stream`:

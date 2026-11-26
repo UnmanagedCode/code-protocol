@@ -18,11 +18,11 @@ The plugin is standalone; it needs no other cc plugin.
 
 ## Quick start
 
-1. Put this repo where cc discovers plugins, then run `npm install`.
+1. Put this repo where cc discovers plugins, then run `npm install` (it also builds the UI into `frontend/dist`).
 2. Rescan: Settings → Plugins → Rescan (or `POST $CONDUCTOR_URL/api/plugins/rescan`).
 3. Enable **Code Protocol** (Settings → Plugins, or `POST $CONDUCTOR_URL/api/plugins/code-protocol/enable`), then start it (`POST …/plugins/code-protocol/start`, or `/restart` when it is already running).
 4. New MCP tools reach a session on its next spawn or resume.
-5. Create a protocol: `POST $CONDUCTOR_URL/plugins/code-protocol/api/protocols` ([docs/protocol.md](docs/protocol.md)). A conductor then calls `code-protocol__start_run`.
+5. Open **Code Protocol** in cc's sidebar and define a protocol in the editor (the HTTP API works too: [docs/protocol.md](docs/protocol.md)). A conductor then calls `code-protocol__start_run`, or start a run from the page.
 
 ## Docs
 
@@ -31,23 +31,27 @@ The plugin is standalone; it needs no other cc plugin.
 | [docs/features.md](docs/features.md) | Concepts, gating and reopen rules, step types and who signs off, artifacts, conductor messages, tool usage |
 | [docs/protocol.md](docs/protocol.md) | MCP tool contract, HTTP API, SSE events, definition schema, refusal codes, the cc routes and env vars used |
 | [docs/architecture.md](docs/architecture.md) | Module map, data model and on-disk layout, state machine, `settle`, locking, runner and notifier lifecycles, test patterns |
+| [docs/frontend.md](docs/frontend.md) | The plugin page: layout, routes, data flow, editor model, render-as-text rule, CSP and theme constraints, tests, harness |
 
 ## Stack and layout
 
-Node ≥ 22.18, ESM, plain JavaScript. `express` is the only runtime dependency, and tests use `node:test`.
+Node ≥ 22.18, ESM, plain JavaScript backend. `express` is the only runtime dependency, and backend tests use `node:test`. The page is React 19, TypeScript, Vite and Tailwind v4 (devDependencies), tested with Vitest.
 
 ```
 conductor.plugin.json   cc manifest: backend, frontend, the MCP tools with input/output schemas
 server.js               wiring: env → store/cc/notifier/engine → HTTP server
 src/                    engine, store, rules, cc client, views, MCP dispatch, routes (docs/architecture.md)
-ui/index.html           placeholder plugin page
+frontend/               the plugin page: React app built to frontend/dist (docs/frontend.md)
+harness/playwright/     real-browser golden path and screenshots (npm run harness)
 tests/                  node:test suite (run.mjs is the runner)
-docs/                   features, protocol, architecture
+docs/                   features, protocol, architecture, frontend
 ```
 
 ## Run and test
 
-- `npm test`: the whole suite. Pass file paths to run a subset (`node tests/run.mjs tests/gating.test.mjs`).
+- `npm test`: typecheck, the node:test suite and the Vitest suite. `npm run test:server` and `npm run test:ui` run each alone; pass file paths to run a backend subset (`node tests/run.mjs tests/gating.test.mjs`).
+- `npm run dev`: Vite dev server for the page, proxying `/api` to a running `npm start`.
+- `npm run harness`: builds, then drives the page in Chromium against a fake cc and writes screenshots (needs `CC_PROJECTS_ROOT`).
 - `npm start`: `node server.js`. It needs `CONDUCTOR_PLUGIN_DATA_DIR`, and cc sets it. The port is `PORT` (default 7140). The host is `127.0.0.1`.
 
 ## Key defaults
@@ -80,5 +84,6 @@ All limits live in `src/limits.js`.
 - **Gating is advisory.** The plugin never blocks cc's own spawn or merge tools.
 - **Command output is a tail.** Only the last `OUTPUT_TAIL_BYTES` of each stream is stored. If a command writes more than `COMMAND_MAX_OUTPUT_BYTES`, cc kills it and returns no output, so the check fails (`EXEC_OUTPUT_TOO_LARGE`) with empty tails.
 - **Conductor messages arrive mid-turn.** A busy conductor gets each message as a mid-turn steer.
-- **The UI page is a placeholder.** The definition editor and run tracker are not built yet. Until they are, humans use the HTTP API.
+- **The UI is built by `npm install`.** With devDependencies skipped (`NODE_ENV=production`, `npm_config_omit=dev`) there is no `frontend/dist` and the page answers a plain-text 503; the API and MCP tools still work.
+- **Humans cannot accept or reject proof in the UI.** By design: workers submit, conductors accept or reject (MCP). The page offers sign-off, reopen, run check, assignment and start run.
 - **File artifacts are live pointers.** There is no commit pinning. Only a line range is snapshotted, at submit time.

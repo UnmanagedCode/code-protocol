@@ -118,8 +118,8 @@ export async function makeEngine({ dataDir, cc, clock = fakeClock(), sched = fak
 export const quietLog = { warn() {}, error() {}, log() {} };
 
 // Starts the HTTP server on port 0 around an engine; returns {url, close}.
-export async function startServer(h, { uiDir, sseMaxClients } = {}) {
-  const server = createServer({ engine: h.engine, cc: h.ccClient, ...(uiDir ? { uiDir } : {}), ...(sseMaxClients ? { sseMaxClients } : {}), log: quietLog });
+export async function startServer(h, { distDir, sseMaxClients } = {}) {
+  const server = createServer({ engine: h.engine, cc: h.ccClient, ...(distDir ? { distDir } : {}), ...(sseMaxClients ? { sseMaxClients } : {}), log: quietLog });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${server.address().port}`;
   const close = () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); });

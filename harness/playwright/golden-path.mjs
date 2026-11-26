@@ -1,0 +1,418 @@
+// Visual-verification golden path (npm run harness, which builds first).
+// Boots the plugin against the shared fake cc (tests/_helpers.mjs `fakeCc`) with a sandboxed data dir and
+// PROJECTS_ROOT, then drives the editor and the run tracker in real Chromium: defines a protocol, checks
+// the column/arrow layout geometry (two viewports, light and dark), hits a revision conflict, starts a run,
+// lets the conductor and a worker prove steps over MCP (the page updates live, no reload), runs a check,
+// signs off as a human, reopens with a cascade and reassigns the conductor, writing screenshots/NN-<name>.png.
+// Fails (exit 1) on any failed assertion, CSP violation or console error other than the host URLs' 404s.
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadHarness } from './codePlaywright.mjs';
+import { bootProtocol } from './boot.mjs';
+import { assertContrast, board, card, details, guard, phase, phaseAt, runPhase, stepForm, until } from './ui.mjs';
+import { fakeCc, cleanup } from '../../tests/_helpers.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SHOTS = path.join(HERE, 'screenshots');
+const DESKTOP = { width: 1440, height: 900 };
+const NARROW = { width: 900, height: 800 };
+const CONDUCTOR = { sessionId: 'c0nd0001', project: '.conduct' };
+const WORKER = { sessionId: 'w0rker0a', project: 'demo' };
+
+const { withPage } = await loadHarness();
+await fs.rm(SHOTS, { recursive: true, force: true });
+await fs.mkdir(SHOTS, { recursive: true });
+// Colours transition when the theme flips: let every animation finish before the picture.
+const shot = async (page, name) => {
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+};
+
+const fake = await fakeCc();
+fake.setInstances([{ sessionId: 'c0nd0001', project: '.conduct', status: 'idle', displayLabel: 'Conductor' }]);
+const srv = await bootProtocol({ conductorUrl: fake.env.CONDUCTOR_URL });
+
+// ---- node-side API access (what a conductor, a worker or another editor would do) ----
+const http = async (method, p, body) => {
+  const res = await fetch(srv.url + p, { method, headers: body === undefined ? undefined : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  return { status: res.status, json: text ? JSON.parse(text) : undefined };
+};
+async function mcp(tool, args, caller) {
+  const r = await http('POST', '/api/mcp', { tool, arguments: args, caller, format: 'json' });
+  assert.equal(r.status, 200, `${tool} HTTP`);
+  assert.equal(r.json.code, undefined, `${tool} refused: ${r.json.code} ${r.json.error}`);
+  return r.json.structured;
+}
+
+// ---- layout geometry ----
+async function assertLayout(page, label) {
+  const phases = await page.locator('section[data-phase-id]').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }));
+  assert.ok(phases.length >= 2, `${label}: phases`);
+  for (let i = 0; i < phases.length; i++) {
+    assert.ok(Math.abs(phases[i].y - phases[0].y) < 1, `${label}: phase ${i} top ${phases[i].y} vs ${phases[0].y}`);
+    if (i > 0) assert.ok(phases[i].x >= phases[i - 1].x + phases[i - 1].w - 0.5, `${label}: phase ${i} overlaps phase ${i - 1}`);
+  }
+  const stacks = await page.locator('section[data-phase-id]').evaluateAll((els) => els.map((s) => [...s.querySelectorAll('[data-step-id]')].map((c) => { const r = c.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })));
+  stacks.forEach((cards, p) => cards.forEach((c, i) => { if (i > 0) assert.ok(c.top >= cards[i - 1].bottom - 0.5, `${label}: phase ${p} card ${i} overlaps the one above`); }));
+  const dims = await page.evaluate(() => ({ docW: document.documentElement.scrollWidth, innerW: innerWidth }));
+  assert.ok(dims.docW <= dims.innerW, `${label}: the page scrolls horizontally (${dims.docW} > ${dims.innerW}); only the board may`);
+  await assertNoOverflow(page, label);
+  await assertArrowsInGutter(page, label);
+}
+
+// Nothing may widen the page: not main, not a panel, not a card, row or heading (long unbroken user text).
+async function assertNoOverflow(page, label) {
+  const o = await page.evaluate(() => {
+    const over = (el) => el.scrollWidth > el.clientWidth + 1;
+    const m = document.querySelector('main');
+    return {
+      doc: [document.documentElement.scrollWidth, innerWidth],
+      main: [m.scrollWidth, m.clientWidth],
+      wide: [...document.querySelectorAll('aside, [data-step-id], [data-run-id], [data-protocol-id], h2, h3, section[data-phase-id], [data-phase-status]')].filter(over).map((e) => `${e.tagName}${e.dataset.stepId ? `[${e.dataset.stepId}]` : ''} ${e.scrollWidth}>${e.clientWidth}`).slice(0, 5),
+    };
+  });
+  assert.ok(o.doc[0] <= o.doc[1], `${label}: the page scrolls horizontally (${o.doc})`);
+  assert.ok(o.main[0] <= o.main[1] + 1, `${label}: main scrolls horizontally (${o.main}): something is wider than the page`);
+  assert.deepEqual(o.wide, [], `${label}: content overflows its box`);
+}
+
+// Wide viewports put the step panel beside the board, narrow ones (below lg) stack it under the board.
+async function assertPanelPlacement(page, label) {
+  const [b, d, w] = [await board(page).boundingBox(), await details(page).boundingBox(), page.viewportSize().width];
+  if (w >= 1024) assert.ok(b.x + b.width <= d.x + 0.5, `${label}: the board overlaps the step panel`);
+  else assert.ok(d.y >= b.y + b.height - 0.5 && d.x >= 0 && d.x + d.width <= w + 0.5, `${label}: the panel should sit under the board, inside the viewport`);
+}
+
+// Arrow curves stay inside their column's gutter, however many overlap.
+async function assertArrowsInGutter(page, label) {
+  const bad = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].filter((p) => {
+    const list = p.ownerSVGElement.parentElement.getBoundingClientRect();
+    return p.getBoundingClientRect().right > list.right + 0.5;
+  }).map((p) => `${p.dataset.from}>${p.dataset.to}`));
+  assert.deepEqual(bad, [], `${label}: arrows escape the gutter`);
+}
+
+async function assertArrows(page, label, expected = 2) {
+  const arrows = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].map((p) => {
+    const section = p.closest('section');
+    const m = p.getScreenCTM();
+    const at = (len) => { const q = p.getPointAtLength(len); const r = new DOMPoint(q.x, q.y).matrixTransform(m); return [r.x, r.y]; };
+    const mid = (id) => { const b = section.querySelector(`[data-step-id="${id}"]`).getBoundingClientRect(); return [b.right, (b.top + b.bottom) / 2]; };
+    return { from: p.dataset.from, to: p.dataset.to, start: at(0), end: at(p.getTotalLength()), a: mid(p.dataset.from), b: mid(p.dataset.to) };
+  }));
+  assert.equal(arrows.length, expected, `${label}: one arrow per dependency edge`);
+  for (const a of arrows) {
+    const near = (p, q, what) => assert.ok(Math.hypot(p[0] - q[0], p[1] - q[1]) <= 2, `${label}: arrow ${a.from}>${a.to} ${what} ${p} is not at ${q}`);
+    near(a.start, a.a, 'starts at the dependency card');
+    near(a.end, a.b, 'ends at the dependent card');
+  }
+}
+
+
+// ---- editor helpers ----
+async function editStep(page, locator, spec) {
+  await locator.click();
+  const form = stepForm(page);
+  if (spec.title !== undefined) await form.getByLabel('Title', { exact: true }).fill(spec.title);
+  if (spec.type) await form.getByLabel('Type', { exact: true }).selectOption(spec.type);
+  if (spec.shell) await form.getByLabel('Shell command').fill(spec.shell);
+  if (spec.items) {
+    for (let i = 0; i < spec.items.length; i++) {
+      if (i > 0) await form.getByRole('button', { name: 'Add item' }).click();
+      await form.getByLabel(`Item ${i + 1} text`).fill(spec.items[i]);
+    }
+  }
+  for (const d of spec.dependsOn ?? []) await form.getByRole('checkbox', { name: new RegExp(`${d}$`) }).check();
+  if (spec.id) await form.getByLabel('Step id').fill(spec.id);
+}
+
+async function main() {
+  await withPage(async (page, { context }) => {
+    const g = await guard(page);
+
+    // 1. Empty list
+    await page.goto(`${srv.url}/`);
+    await page.getByText('No protocols yet.').waitFor();
+    assert.equal(await page.title(), 'Code Protocol');
+    assert.equal(await page.locator('h1').count(), 1);
+    assert.equal(await page.locator('h1').innerText(), 'Code Protocol');
+    await shot(page, '01-empty-protocol-list');
+    await g.assertClean('empty list');
+
+    // 2. The editor: "Release", two phases
+    await page.getByRole('button', { name: 'New protocol' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Release');
+    await page.getByLabel('Description', { exact: true }).fill('Design, build, test, then ship.');
+    let build = phaseAt(page, 0);
+    await build.getByLabel('Phase title').fill('Build');
+    await build.getByLabel('Phase id').fill('build');
+    build = phaseAt(page, 0);
+    await editStep(page, build.locator('[data-step-id]').nth(0), { title: 'Design', id: 'design' });
+    await build.getByRole('button', { name: 'Add step' }).click();
+    await editStep(page, build.locator('[data-step-id]').nth(1), { title: 'Implement', id: 'implement', dependsOn: ['design'] });
+    await build.getByRole('button', { name: 'Add step' }).click();
+    await editStep(page, build.locator('[data-step-id]').nth(2), { title: 'Tests', id: 'tests', type: 'command', shell: 'true', dependsOn: ['implement'] });
+    await page.getByRole('button', { name: 'Add phase' }).click();
+    const ship = phaseAt(page, 1);
+    await ship.getByLabel('Phase title').fill('Ship');
+    await ship.getByLabel('Phase id').fill('ship');
+    await editStep(page, ship.locator('[data-step-id]').nth(0), { title: 'Approve', id: 'approve', type: 'human' });
+    await ship.getByRole('button', { name: 'Add step' }).click();
+    await editStep(page, ship.locator('[data-step-id]').nth(1), { title: 'Checklist', id: 'checklist', type: 'checklist', items: ['Docs updated', 'Changelog written'] });
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByText('rev 1').waitFor();
+    const protocolId = new URL(page.url()).searchParams.get('id');
+    assert.match(protocolId, /^p-[0-9a-f]{10}$/);
+    await card(page, 'tests').click();
+    await page.locator('path[data-from]').first().waitFor({ state: 'attached' });
+    await shot(page, '02-editor');
+    await g.assertClean('editor');
+
+    // 3. Layout: columns side by side, cards stacked, arrows end on the cards, the panel clear of the board
+    await assertLayout(page, '1440');
+    await assertArrows(page, '1440');
+    await assertPanelPlacement(page, '1440');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await shot(page, '03-editor-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await shot(page, '03-editor-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await page.setViewportSize(NARROW);
+    for (let i = 0; i < 4; i++) await page.getByRole('button', { name: 'Add phase' }).click();
+    assert.equal(await page.locator('section[data-phase-id]').count(), 6);
+    await assertLayout(page, '900 × 6 phases');
+    await assertPanelPlacement(page, '900 × 6 phases');
+    const scrolls = await board(page).evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
+    assert.ok(scrolls.sw > scrolls.cw, `the board itself scrolls at 900 px (${scrolls.sw} > ${scrolls.cw})`);
+    await shot(page, '03-editor-narrow-six-phases');
+    await g.assertClean('narrow editor');
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`${srv.url}/?view=protocol&id=${protocolId}`);
+    await page.getByText('rev 1').waitFor();
+
+    // 4. A revision conflict: edit in the UI, then someone else saves, then Save
+    await page.getByLabel('Description', { exact: true }).fill('Edited in the UI');
+    const stored = (await http('GET', `/api/protocols/${protocolId}`)).json.protocol;
+    const theirs = await http('PUT', `/api/protocols/${protocolId}`, { revision: stored.revision, name: 'Release (renamed elsewhere)', description: stored.description, phases: stored.phases });
+    assert.equal(theirs.status, 200);
+    await page.getByText(/changed elsewhere \(now revision 2\)/).waitFor();
+    const stopAllowing = g.allow(/status of 409/); // the refusal this step provokes
+    await page.getByRole('button', { name: 'Save' }).click();
+    const conflict = page.getByText(/Saved by someone else/);
+    await conflict.waitFor();
+    assert.match(await conflict.innerText(), /revision 2/);
+    const after = (await http('GET', `/api/protocols/${protocolId}`)).json.protocol;
+    assert.equal(after.name, 'Release (renamed elsewhere)');
+    assert.equal(after.description, stored.description, 'nothing was saved over the other edit');
+    assert.equal(await page.getByLabel('Description', { exact: true }).inputValue(), 'Edited in the UI', 'the draft is kept');
+    await shot(page, '04-revision-conflict');
+    await assertContrast(page, 'conflict alerts (light)');
+    await page.getByRole('button', { name: 'Reload' }).click();
+    await page.getByRole('button', { name: 'Discard and reload' }).click();
+    await page.getByText('rev 2').waitFor();
+    assert.equal(await page.getByLabel('Name', { exact: true }).inputValue(), 'Release (renamed elsewhere)');
+    await g.assertClean('conflict');
+    stopAllowing();
+
+    // 5. Start a run, choosing the fake conductor
+    await page.getByRole('button', { name: 'Runs', exact: true }).click();
+    await page.getByRole('button', { name: 'Start run' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Protocol').selectOption(protocolId);
+    await dialog.getByLabel('Title (optional)').fill('Release 1');
+    await dialog.getByLabel('Project (optional)').fill('demo');
+    await dialog.getByLabel('Conductor').selectOption('c0nd0001');
+    await dialog.getByRole('button', { name: 'Start run' }).click();
+    await page.getByRole('heading', { name: 'Release 1' }).waitFor();
+    const runId = new URL(page.url()).searchParams.get('id');
+    assert.match(runId, /^r-[0-9a-f]{10}$/);
+    assert.equal(await runPhase(page, 'ship').getAttribute('data-phase-status'), 'locked');
+    for (const id of ['approve', 'checklist']) assert.equal(await card(page, id).getAttribute('data-locked'), 'true', `${id} is marked locked`);
+    assert.equal(await runPhase(page, 'build').getAttribute('data-phase-status'), 'active');
+    await shot(page, '05-run-started');
+    await g.assertClean('run started');
+
+    // 6. Proof over MCP; the open page updates without a reload
+    await page.evaluate(() => { window.__marker = 'still here'; });
+    await mcp('submit_proof', { runId, stepId: 'design', proof: 'Design reviewed and agreed.', accept: true }, CONDUCTOR);
+    await until(async () => (await card(page, 'design').getAttribute('data-status')) === 'done', 'design done via SSE');
+    await mcp('submit_proof', { runId, stepId: 'implement', proof: 'Implemented in src/app.ts; all unit tests pass.' }, WORKER);
+    await card(page, 'implement').click();
+    await until(async () => (await card(page, 'implement').getAttribute('data-status')) === 'proof-submitted', 'implement proof-submitted via SSE');
+    await details(page).getByRole('region', { name: 'Pending submission' }).getByText('Implemented in src/app.ts; all unit tests pass.').waitFor();
+    await shot(page, '06-pending-proof');
+    await mcp('review_proof', { runId, stepId: 'implement', verdict: 'accept' }, CONDUCTOR);
+    await until(async () => (await card(page, 'implement').getAttribute('data-status')) === 'done', 'implement done via SSE');
+    assert.equal(await page.evaluate(() => window.__marker), 'still here', 'the page was not reloaded');
+    await g.assertClean('proof via MCP');
+
+    // 7. Run check
+    await card(page, 'tests').click();
+    await details(page).getByRole('button', { name: 'Run check' }).click();
+    const result = details(page).getByRole('region', { name: 'Check result' });
+    await result.getByText('passed').waitFor();
+    await result.getByText('exit 0').waitFor();
+    await until(async () => (await runPhase(page, 'build').getAttribute('data-phase-status')) === 'complete', 'Build complete');
+    assert.equal(await runPhase(page, 'ship').getAttribute('data-phase-status'), 'active');
+    await shot(page, '07-check-passed');
+    await assertContrast(page, 'run with complete/passed/active (light)');
+    await g.assertClean('check');
+
+    // 8. Human sign-off with a content artifact
+    await card(page, 'approve').click();
+    const panel = details(page);
+    await panel.getByLabel('Proof').fill('Reviewed the release notes; good to ship.');
+    await panel.getByRole('button', { name: /Content artifact/ }).click();
+    await panel.getByLabel('Artifact 1 label').fill('Release notes');
+    await panel.getByLabel('Artifact 1 content').fill('v1.0: the first release.');
+    await panel.getByRole('button', { name: 'Sign off' }).click();
+    await until(async () => (await card(page, 'approve').getAttribute('data-status')) === 'done', 'approve done');
+    await panel.getByRole('region', { name: 'Sign-off' }).getByText('Reviewed the release notes; good to ship.').waitFor();
+    const prompted = await until(() => fake.prompts().find((r) => r.body?.sessionId === 'c0nd0001' && /A human signed off/.test(r.body.text)), 'the sign-off message to the conductor', 8000);
+    assert.match(prompted.body.text, /\[code-protocol\] A human signed off/);
+    await shot(page, '08-signed-off');
+    await g.assertClean('sign-off');
+
+    // 9. Reopen design: the cascade reopens its dependents and re-locks Ship
+    await card(page, 'design').click();
+    await panel.getByRole('button', { name: 'Reopen step' }).click();
+    await panel.getByLabel('Reason').fill('The design missed a case.');
+    await panel.getByRole('button', { name: 'Confirm reopen' }).click();
+    await until(async () => (await card(page, 'design').getAttribute('data-status')) !== 'done', 'design reopened');
+    for (const id of ['implement', 'tests']) await until(async () => (await card(page, id).getAttribute('data-status')) !== 'done', `${id} reopened by the cascade`);
+    await until(async () => (await runPhase(page, 'ship').getAttribute('data-phase-status')) === 'locked', 'Ship locked again');
+    const cleared = panel.getByRole('region', { name: 'Last cleared' });
+    await cleared.waitFor();
+    assert.match(await cleared.innerText(), /reopened/);
+    await panel.getByRole('region', { name: 'Trail' }).getByText('reopened', { exact: true }).first().waitFor();
+    await shot(page, '09-reopened');
+    await assertContrast(page, 'run with in-progress/done/locked (light)');
+    await assertContrast(page, 'locked card borders (light)', { selector: '[data-locked=true]', prop: 'borderTopColor', min: 3 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await shot(page, '09-reopened-dark');
+    await assertContrast(page, 'run with in-progress/done/locked (dark)');
+    await assertContrast(page, 'locked card borders (dark)', { selector: '[data-locked=true]', prop: 'borderTopColor', min: 3 });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await g.assertClean('reopen');
+
+    // 10. Reassign: unassign, then assign the conductor again
+    const conductorOf = async () => (await http('GET', `/api/runs/${runId}`)).json.run.conductorSessionId;
+    assert.equal(await conductorOf(), 'c0nd0001');
+    await page.getByRole('button', { name: 'Unassign' }).click();
+    await until(async () => (await conductorOf()) === null, 'unassigned');
+    await page.getByText('unassigned', { exact: true }).waitFor();
+    await shot(page, '10-unassigned');
+    await page.getByLabel('Assign conductor').selectOption('c0nd0001');
+    await until(async () => (await conductorOf()) === 'c0nd0001', 'reassigned');
+    await shot(page, '10-reassigned');
+    await g.assertClean('reassign');
+
+    // 11. Long unbroken user text and a heavy fan-in must not widen anything or escape the gutter
+    const LONG = (c, n) => c.repeat(n);
+    const free = (id, title) => ({ id, title, dod: '', type: 'freeform', dependsOn: [] });
+    const fan = Array.from({ length: 30 }, (_, i) => free(`f${i}`, `Fan ${i}`));
+    const stress = await http('POST', '/api/protocols', {
+      name: LONG('N', 200),
+      description: LONG('D', 3000),
+      phases: [
+        { id: 'fan', title: LONG('P', 120), steps: [
+          { ...free('wide', LONG('W', 200)), dod: Array.from({ length: 190 }, (_, i) => `line ${i} of a very long definition of done`).join('\n') },
+          ...fan,
+          { ...free('hub', 'Hub'), dependsOn: fan.map((f) => f.id) },
+        ] },
+        { id: 'after', title: 'After', steps: [{ id: 'sign', title: 'Sign', dod: '', type: 'human', dependsOn: [] }] },
+      ],
+    });
+    assert.equal(stress.status, 201, JSON.stringify(stress.json));
+    const stressId = stress.json.protocol.id;
+
+    await page.goto(`${srv.url}/?view=protocols`);
+    await page.locator(`[data-protocol-id="${stressId}"]`).waitFor();
+    await assertNoOverflow(page, 'protocol list with a 3000-char description');
+    const newBtn = await page.getByRole('button', { name: 'New protocol' }).boundingBox();
+    assert.ok(newBtn.x + newBtn.width <= DESKTOP.width, 'the New protocol button stays on screen');
+    await shot(page, '12-long-protocol-list');
+
+    await page.goto(`${srv.url}/?view=protocol&id=${stressId}`);
+    await page.getByLabel('Name', { exact: true }).waitFor();
+    await page.locator('path[data-from]').first().waitFor({ state: 'attached' });
+    await card(page, 'wide').click();
+    await assertNoOverflow(page, 'editor with long names and a 31-step column');
+    await assertArrows(page, 'fan-in', 30);
+    await assertArrowsInGutter(page, 'fan-in');
+    const dod = await stepForm(page).getByLabel('Definition of done').boundingBox();
+    assert.ok(dod.height <= 280, `a 190-line definition of done is capped (${dod.height}px)`);
+    await shot(page, '13-long-editor');
+    await card(page, 'hub').scrollIntoViewIfNeeded();
+    await shot(page, '13-fan-in');
+    await g.assertClean('long editor');
+
+    const longRun = (await http('POST', '/api/runs', { protocolId: stressId, title: LONG('R', 200), project: 'demo', conductorSessionId: 'c0nd0001' })).json.run;
+    await mcp('submit_proof', { runId: longRun.id, stepId: 'f0', proof: `${LONG('A', 300)} ${LONG('b', 60)}`, artifacts: [{ content: LONG('C', 500), label: LONG('L', 150) }] }, CONDUCTOR);
+    await page.goto(`${srv.url}/?view=run&id=${longRun.id}&step=f0`);
+    await page.getByRole('region', { name: 'Trail' }).waitFor();
+    await assertNoOverflow(page, 'run with a 200-char title and a long proof token');
+    await shot(page, '14-long-run');
+    await g.assertClean('long run');
+
+    await page.getByRole('button', { name: '← Runs' }).click();
+    await page.locator(`[data-run-id="${longRun.id}"]`).waitFor();
+    await assertNoOverflow(page, 'run list with a 200-char title');
+    await shot(page, '15-long-run-list');
+
+    // 12. Narrow viewports: the panel stacks under the board and nothing overflows
+    for (const width of [500, 400, 360]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${srv.url}/?view=run&id=${runId}&step=design`);
+      await page.getByRole('region', { name: 'Trail' }).waitFor();
+      await assertNoOverflow(page, `run at ${width}`);
+      await assertPanelPlacement(page, `run at ${width}`);
+      await shot(page, `16-narrow-run-${width}`);
+      await page.goto(`${srv.url}/?view=protocol&id=${protocolId}`);
+      await card(page, 'design').click();
+      await assertNoOverflow(page, `editor at ${width}`);
+      await assertPanelPlacement(page, `editor at ${width}`);
+      await shot(page, `16-narrow-editor-${width}`);
+    }
+    // The phase chips' "done/total" counts must not collapse or break, even beside a 120-char phase title.
+    await page.goto(`${srv.url}/?view=run&id=${longRun.id}`);
+    await page.getByRole('list', { name: 'Phase progress' }).waitFor();
+    const counts = await page.locator('[data-progress-count]').evaluateAll((els) => els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return { text: e.textContent, w: r.width, h: r.height, line: parseFloat(getComputedStyle(e).lineHeight) || 16 };
+    }));
+    assert.ok(counts.length >= 2, 'the phase chips render');
+    for (const c of counts) assert.ok(c.h <= c.line * 1.5 && c.w >= 18, `the count "${c.text}" stays on one line at 360 px (${JSON.stringify(c)})`);
+    await assertNoOverflow(page, 'long phase chips at 360');
+    await shot(page, '16-narrow-phase-chips-360');
+    await page.setViewportSize(DESKTOP);
+    await g.assertClean('narrow');
+
+    // The run list shows the run with its progress.
+    await page.goto(`${srv.url}/?view=runs&status=active`);
+    await page.locator(`[data-run-id="${runId}"]`).waitFor();
+    await shot(page, '17-run-list');
+    await g.assertClean('run list');
+  }, { headless: true, viewport: DESKTOP });
+}
+
+let failed = false;
+try {
+  await main();
+  console.log(`golden path OK; screenshots in ${path.relative(process.cwd(), SHOTS)}`);
+} catch (e) {
+  failed = true;
+  console.error(e);
+} finally {
+  await srv.close();
+  await cleanup();
+}
+process.exit(failed ? 1 : 0);

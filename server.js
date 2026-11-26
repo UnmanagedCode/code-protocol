@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,8 +14,23 @@ export const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; fon
 
 const sendText = (res, status, text) => res.status(status).type('text/plain').send(text);
 
-// `uiDir` is injectable so tests can serve a fixture page.
-export function createServer({ engine, cc, uiDir = path.join(__dirname, 'ui'), sseMaxClients, log = console }) {
+// The only files served from dist: a name starting with a letter or digit, one of
+// these extensions, at the root or under assets/. `.map`, dotfiles and `.vite/` never match.
+const ASSET_RE = /^\/((?:assets\/)?[A-Za-z0-9][A-Za-z0-9_-]*\.(html|js|css|svg|png|ico|webmanifest))$/;
+
+// `distDir` is injectable so tests can serve a fixture build.
+export function createServer({ engine, cc, distDir = path.join(__dirname, 'frontend', 'dist'), sseMaxClients, log = console }) {
+  // Read per request, so a UI built while the backend runs is served without a restart.
+  const built = () => fs.existsSync(path.join(distDir, 'index.html'));
+  // True when `rel` resolves, symlinks included, to a file inside distDir. Nothing is cached.
+  const inside = (rel) => {
+    try {
+      const root = fs.realpathSync(distDir);
+      return fs.realpathSync(path.join(root, rel)).startsWith(root + path.sep);
+    } catch { return false; }
+  };
+  let warnedUnbuilt = false;
+
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -23,14 +39,30 @@ export function createServer({ engine, cc, uiDir = path.join(__dirname, 'ui'), s
   });
   // API first so /api/* is never shadowed by a static file.
   app.use('/api', buildRoutes({ engine, cc, sseMaxClients, log }));
-  app.use(express.static(uiDir, { index: 'index.html' }));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    let p;
+    try { p = decodeURIComponent(req.path); } catch { return next(); }
+    const m = p === '/' ? [p, 'index.html', 'html'] : ASSET_RE.exec(p);
+    if (!m) return next();
+    if (!built()) {
+      if (m[2] !== 'html') return next();
+      if (!warnedUnbuilt) {
+        warnedUnbuilt = true;
+        log.error(`UI not built: ${path.join(distDir, 'index.html')} is missing — run npm install`);
+      }
+      return sendText(res, 503, 'UI not built — run npm install');
+    }
+    if (!inside(m[1])) return next();
+    res.sendFile(m[1], { root: distDir, dotfiles: 'deny' }, (err) => { if (err) next(err.status === 404 ? undefined : err); });
+  });
   app.use((req, res) => sendText(res, 404, 'Not found'));
-  // Express's own error page would replace the CSP; this keeps it.
+  // Express's own error page would replace the CSP; this keeps it, and never echoes a path.
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
-    console.error(err);
     const status = err.status ?? err.statusCode ?? 500;
-    sendText(res, status, status === 500 ? 'Internal error' : err.message);
+    if (status === 500) log.error(err);
+    sendText(res, status, http.STATUS_CODES[status] ?? 'Error');
   });
   return http.createServer(app);
 }

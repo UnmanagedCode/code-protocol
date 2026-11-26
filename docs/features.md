@@ -135,4 +135,22 @@ Text replies, and refusal messages in either format, have control characters (AN
 
 ## Plugin page
 
-`ui/index.html` is a placeholder page titled "Code Protocol". Until the definition editor and run tracker exist, it points to the MCP tools and the HTTP API.
+The page is titled "Code Protocol" and has two sections, **Protocols** and **Runs**. Technical detail: [frontend.md](frontend.md).
+
+### Definition editor
+
+- The list shows each protocol's name, description, phase and step counts, revision and update time. "New protocol" opens the editor.
+- Phases are columns and steps are cards. Each card shows its title, type and id, and a "depends on" line. An arrow joins a step to the step it depends on, inside a phase. Phases and steps can be added, removed and reordered, and a step can move to another phase (which clears its dependencies).
+- The step form edits the id (renaming updates every dependency), title, definition of done, type, the type's own fields (checklist items, command shell with optional project, worktree and timeout in seconds, quorum counts, sub-protocol choice), "artifacts required" where the type allows it, and dependencies.
+- Save sends the revision it loaded. If someone else saved first, the page keeps your edits, shows the new revision, and offers **Reload** (confirmed) or **Overwrite with my version**. If the protocol changes elsewhere while you have unsaved edits, a notice says so and nothing is replaced.
+- Validation errors appear on the phase, card or field they name; the rest are listed above the board.
+- Delete asks first, and names the protocols that use it when refused. Leaving with unsaved edits asks first.
+
+### Run tracker
+
+- The list filters by active, done or all, and shows each run's title, protocol, status, step and phase progress, conductor, target and a sub-run badge. "Start run" picks a protocol, an optional title, project and worktree, and a live conductor (or none).
+- A run shows one chip per phase (locked, active or complete, with done/total) and the phases as columns of step cards. A card shows its status, a locked marker, and what it is waiting on.
+- A step's panel shows the definition of done, its dependencies, and every kind of evidence as text: the pending submission, the sign-off, the last cleared proof (event, time, who), artifacts (file path, line range and snapshot, or content), each checklist item's own proof, quorum tallies and attestations, the command check (status, exit, target, stdout and stderr tails), the child run link, and the trail with a notice when older entries were dropped.
+- Human actions: **sign off** a human step (proof required, optional file or content artifacts), **reopen** a done step or one accepted checklist item (reason required), **run check** on a command step, **assign** or unassign the run tree's conductor, and **start run**. Refusals show inline with their code.
+- There are no accept, reject or attest controls: workers submit and conductors review through the MCP tools.
+- The page updates live from the event stream, reloads after a reconnect, and says when live updates are disconnected.
