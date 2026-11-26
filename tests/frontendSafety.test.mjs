@@ -87,11 +87,12 @@ const ANCHOR_BAD = ['<a href="https://x.test">x</a>', '<a>x</a>', '<A href="#">x
 const anchors = (text) => openingTags(text, ['a', 'A']).length;
 
 const isTestFile = (f) => /\.test\.[cm]?[jt]sx?$/.test(f) || f.startsWith('frontend/src/test/');
-/** The product files the guards read under `root`: index.html, public/ and src/ (every script type, plus CSS), tests aside. */
+/** The product files the guards read under `root`: index.html, public/ (scripts, HTML, CSS: Vite copies them to the served dist root) and src/ (every script type, plus CSS), tests aside. */
 function uiFiles(root) {
   return [
     ...listFiles('frontend/index.html', ['.html'], root),
     ...listUiCode('frontend/public', root),
+    ...listFiles('frontend/public', ['.html', '.css'], root),
     ...listUiCode('frontend/src', root),
     ...listFiles('frontend/src', ['.css'], root),
   ].filter((f) => !isTestFile(f));
@@ -122,6 +123,7 @@ const MIN_FEATURE_JSX_TAGS = 150;
 test('the scan reads the UI source', () => {
   const files = uiFiles(undefined);
   assert.ok(files.length >= MIN_FILES, `scanned only ${files.length} files`);
+  assert.ok(uiFiles(undefined).every((f) => !f.startsWith('frontend/public/') || /\.(js|mjs|cjs|ts|html|css)$/.test(f)));
   for (const f of ['frontend/src/App.tsx', 'frontend/src/lib/api.ts', 'frontend/src/lib/sse.ts', 'frontend/public/theme-init.js', 'frontend/index.html']) assert.ok(files.includes(f), f);
   assert.ok(!files.some(isTestFile), 'test files are not product code');
 });
@@ -156,6 +158,8 @@ test('every rule still flags each of its known-bad samples, alternative by alter
 const FIXTURE = {
   'frontend/index.html': '<!doctype html><div style="x"></div>',
   'frontend/public/boot.js': 'document.write("<b>x</b>");',
+  'frontend/public/page.html': '<!doctype html><p style="color:red">x</p>',
+  'frontend/public/inject.css': '@import \'tw-animate-css\';',
   'frontend/src/lib/x.js': 'export const put = (el, html) => { el.innerHTML = html; };',
   'frontend/src/lib/y.mjs': "export const u = '/api/board';",
   'frontend/src/lib/nav.mts': 'export const go = (u: string) => { location.assign(u); };',
@@ -188,6 +192,8 @@ test('each rule fires on every script type the bundle can contain, and leaves te
     assert.deepEqual(scan(root).out.sort(), [
       'frontend/index.html: a style by any route (attribute, <style>, a style key, .style access)',
       'frontend/public/boot.js: raw-HTML, eval, history or cross-frame sink',
+      'frontend/public/inject.css: a style-injecting, markdown or HTML-rendering import',
+      'frontend/public/page.html: a style by any route (attribute, <style>, a style key, .style access)',
       'frontend/src/Card.tsx: fetch call',
       'frontend/src/Live.ts: EventSource',
       'frontend/src/Md.tsx: a style-injecting, markdown or HTML-rendering import',

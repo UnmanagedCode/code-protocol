@@ -43,11 +43,11 @@ export function RunList({ status }: { status: RunStatusFilter }) {
               className="grid w-full gap-1 rounded-lg border bg-card p-3 text-left text-card-foreground hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none"
             >
               <span className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">{r.title}</span>
+                <span className="line-clamp-2 font-medium">{r.title}</span>
                 <Badge variant={runBadge[r.status]}>{r.status}</Badge>
                 {r.parent && <Badge variant="outline">sub-run</Badge>}
               </span>
-              <span className="text-sm text-muted-foreground">{r.protocolName}</span>
+              <span className="line-clamp-1 text-sm text-muted-foreground">{r.protocolName}</span>
               <span className="text-xs text-muted-foreground">
                 {r.progress.stepsDone}/{r.progress.steps} steps · {r.progress.phasesComplete}/{r.progress.phases} phases · {r.conductorSessionId ?? 'unassigned'} · {target(r.project, r.worktree)} · {when(r.createdAt)}
               </span>

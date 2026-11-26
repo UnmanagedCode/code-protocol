@@ -224,6 +224,33 @@ describe('live updates', () => {
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('does not adopt another copy that arrives while the user is saving (the save then conflicts, the edits stay)', async () => {
+    const s = await open({ [`PUT api/protocols/${ID}`]: refusal(409, 'REVISION_CONFLICT', 'protocol changed', { revision: 4 }) });
+    await user.type(nameInput(), ' mine');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    s.set(`GET api/protocols/${ID}`, async () => { await gate; return { protocol: protocol(undefined, { revision: 4, name: 'Theirs' }) }; });
+    await emit({ type: 'protocol', id: ID });
+    await save();
+    await screen.findByText(/Saved by someone else/);
+    release();
+    await settle();
+    expect(nameInput().value).toBe('Release mine');
+  });
+
+  it('after a save whose reload fails, shows the failure and never replaces newer edits with a later copy', async () => {
+    const s = await open({ [`PUT api/protocols/${ID}`]: { protocol: protocol(undefined, { revision: 4, name: 'Release mine' }) } });
+    await user.type(nameInput(), ' mine');
+    s.set(`GET api/protocols/${ID}`, refusal(500, 'INTERNAL', 'boom'));
+    await save();
+    expect(await screen.findByText('boom (INTERNAL)')).toBeTruthy();
+    await user.type(nameInput(), ' more');
+    s.set(`GET api/protocols/${ID}`, { protocol: protocol(undefined, { revision: 5, name: 'Theirs' }) });
+    await emit({ type: 'protocol', id: ID });
+    await settle();
+    expect(nameInput().value).toBe('Release mine more');
+  });
+
   it('leaving with unsaved edits asks first', async () => {
     await open();
     await user.type(nameInput(), ' x');

@@ -29,7 +29,7 @@ export function ProtocolList() {
               className="grid w-full gap-1 rounded-lg border bg-card p-3 text-left text-card-foreground hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none"
             >
               <span className="font-medium">{p.name}</span>
-              {p.description && <span className="text-sm text-muted-foreground">{p.description}</span>}
+              {p.description && <span className="line-clamp-2 text-sm text-muted-foreground">{p.description}</span>}
               <span className="text-xs text-muted-foreground">
                 {p.phases} {p.phases === 1 ? 'phase' : 'phases'} · {p.steps} {p.steps === 1 ? 'step' : 'steps'} · rev {p.revision} · updated {when(p.updatedAt)}
               </span>

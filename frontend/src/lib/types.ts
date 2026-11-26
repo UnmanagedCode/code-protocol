@@ -163,7 +163,7 @@ export interface StepView {
 }
 export interface PhaseView { id: string; title: string; status: PhaseStatus; steps: StepView[] }
 export interface RunView extends RunBrief { phases: PhaseView[]; definition?: { phases: PhaseDef[] } }
-export interface Conductor { sessionId: string; displayLabel: string; status: string }
+export interface Conductor { sessionId: string; displayLabel: string | null; status: string | null }
 
 // ---- refusals ----
 export interface ValidationError { path: string; code: string; message: string }

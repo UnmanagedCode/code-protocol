@@ -40,7 +40,7 @@ export function SignoffForm({ runId, stepId, artifactsRequired, onChanged }: { r
         <Textarea id={`${uid}-proof`} required value={proof} onChange={(e) => setProof(e.target.value)} />
       </Field>
       <fieldset className="grid gap-2">
-        <legend className="mb-1 text-sm font-medium">Artifacts{artifactsRequired && <span className="ml-2 text-xs text-warning">artifacts required</span>}</legend>
+        <legend className="mb-1 text-sm font-medium">Artifacts{artifactsRequired && <span className="ml-2 text-xs font-normal">artifacts required</span>}</legend>
         {rows.map((r, i) => (
           <div key={i} className="grid gap-1.5 rounded-md border p-2">
             {r.kind === 'file' ? (

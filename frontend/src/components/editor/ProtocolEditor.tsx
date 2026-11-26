@@ -7,7 +7,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { Field } from '@/components/Field';
 import { useLiveEvents } from '@/hooks/useLiveEvents';
 import { useResource } from '@/hooks/useResource';
-import { ApiError, send } from '@/lib/api';
+import { api, ApiError, send } from '@/lib/api';
 import { fromProtocol, newDraft, toBody, type Draft } from '@/lib/draft';
 import { endpoints } from '@/lib/endpoints';
 import { go, navigate, setLeaveGuard, type Route } from '@/lib/route';
@@ -24,8 +24,8 @@ const same = (a: Draft, b: Draft) => JSON.stringify(toBody(a)) === JSON.stringif
 
 /**
  * The definition editor. `draft` is the user's working copy; `baseline` is the server copy it was loaded
- * from (and its revision). A reload replaces the draft only when it is clean, or when this editor has just
- * saved or been told to discard.
+ * from (and its revision). A reload replaces the draft only when it is clean, or when the fetched copy is
+ * exactly the revision this editor just wrote; "discard" is a separate, explicit read.
  */
 export function ProtocolEditor({ id }: { id: string }) {
   const isNew = id === 'new';
@@ -40,21 +40,27 @@ export function ProtocolEditor({ id }: { id: string }) {
   const [deleted, setDeleted] = useState(false);
   const [confirm, setConfirm] = useState<'reload' | 'delete' | null>(null);
   const [leaveTo, setLeaveTo] = useState<Route | null>(null);
-  const adopt = useRef(false);
+  // The revision this editor's own save just produced (from the PUT response), until a fetch of it is adopted.
+  const wrote = useRef<number | null>(null);
 
   const dirty = baseline !== null && !same(draft, baseline.draft);
   const serverRevision = res.data?.protocol.revision;
 
-  // Take the server copy: the first load, any reload while the draft is clean, or a forced adoption.
-  useEffect(() => {
-    const p = res.data?.protocol;
-    if (!p) return;
-    if (baseline !== null && dirty && !adopt.current) return;
-    adopt.current = false;
+  const take = (p: Protocol) => {
     const next = fromProtocol(p);
     setBaseline({ draft: next, revision: p.revision });
     setDraft(next);
-    // Only a new server copy triggers this; `dirty` and `baseline` are read as of that moment.
+  };
+
+  // Take the fetched copy: the first load, any reload while the draft is clean, or our own write.
+  useEffect(() => {
+    const p = res.data?.protocol;
+    if (!p) return;
+    const own = wrote.current !== null && p.revision === wrote.current;
+    if (wrote.current !== null && p.revision >= wrote.current) wrote.current = null;
+    if (baseline !== null && dirty && !own) return;
+    take(p);
+    // Only a new fetched copy triggers this; `dirty` and `baseline` are read as of that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [res.data]);
 
@@ -95,11 +101,11 @@ export function ProtocolEditor({ id }: { id: string }) {
         navigate({ view: 'protocol', id: r.protocol.id });
         return;
       }
-      adopt.current = true;
-      await send('PUT', endpoints.protocol(id), { revision: revision ?? baseline!.revision, ...toBody(draft) });
+      const r = await send<{ protocol: Protocol }>('PUT', endpoints.protocol(id), { revision: revision ?? baseline!.revision, ...toBody(draft) });
+      wrote.current = r.protocol.revision;
       await res.reload();
     } catch (e) {
-      adopt.current = false;
+      wrote.current = null;
       if (e instanceof ApiError && e.code === 'REVISION_CONFLICT') setConflict((e.details as { revision: number }).revision);
       else if (e instanceof ApiError && e.code === 'DEFINITION_INVALID') { setErrors(groupErrors(parseErrors(e.details))); setError(null); }
       else setError(e);
@@ -111,8 +117,13 @@ export function ProtocolEditor({ id }: { id: string }) {
   async function discardAndReload() {
     setConfirm(null);
     setConflict(null);
-    adopt.current = true;
-    await res.reload();
+    try {
+      const r = await api<{ protocol: Protocol }>(endpoints.protocol(id));
+      take(r.protocol);
+      void res.reload();
+    } catch (e) {
+      setError(e);
+    }
   }
 
   async function remove() {
@@ -130,7 +141,7 @@ export function ProtocolEditor({ id }: { id: string }) {
     return res.error ? <ErrorNotice error={res.error} /> : <p className="text-sm text-muted-foreground">Loading…</p>;
   }
 
-  const behind = !isNew && dirty && serverRevision !== undefined && baseline!.revision !== null && serverRevision > baseline!.revision;
+  const behind = !isNew && dirty && !saving && serverRevision !== undefined && baseline!.revision !== null && serverRevision > baseline!.revision;
   const selfId = isNew ? null : id;
 
   return (
@@ -162,6 +173,7 @@ export function ProtocolEditor({ id }: { id: string }) {
         </Alert>
       )}
       {error !== null && <ErrorNotice error={error} />}
+      {res.error && <ErrorNotice error={res.error} />}
       {errors.general.length > 0 && (
         <Alert variant="destructive">
           <AlertTitle>The definition is invalid</AlertTitle>
@@ -169,9 +181,9 @@ export function ProtocolEditor({ id }: { id: string }) {
         </Alert>
       )}
 
-      <div className="flex items-start gap-4">
+      <div className="flex flex-col items-start gap-4 lg:flex-row">
         <PhaseBoard draft={draft} selectedId={selectedId} errors={errors} onChange={update} onSelect={setSelectedId} />
-        <aside aria-label="Step details" className="w-96 shrink-0 rounded-lg border bg-card p-4 text-card-foreground">
+        <aside aria-label="Step details" className="w-full min-w-0 shrink-0 rounded-lg lg:w-96 border bg-card p-4 text-card-foreground">
           {where ? (
             <StepForm draft={draft} pi={where.pi} si={where.si} errors={errors} selfId={selfId} onChange={update} />
           ) : (

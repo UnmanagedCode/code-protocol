@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadHarness } from './codePlaywright.mjs';
 import { bootProtocol } from './boot.mjs';
-import { board, card, details, guard, phase, phaseAt, runPhase, stepForm, until } from './ui.mjs';
+import { assertContrast, board, card, details, guard, phase, phaseAt, runPhase, stepForm, until } from './ui.mjs';
 import { fakeCc, cleanup } from '../../tests/_helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -59,9 +59,43 @@ async function assertLayout(page, label) {
   stacks.forEach((cards, p) => cards.forEach((c, i) => { if (i > 0) assert.ok(c.top >= cards[i - 1].bottom - 0.5, `${label}: phase ${p} card ${i} overlaps the one above`); }));
   const dims = await page.evaluate(() => ({ docW: document.documentElement.scrollWidth, innerW: innerWidth }));
   assert.ok(dims.docW <= dims.innerW, `${label}: the page scrolls horizontally (${dims.docW} > ${dims.innerW}); only the board may`);
+  await assertNoOverflow(page, label);
+  await assertArrowsInGutter(page, label);
 }
 
-async function assertArrows(page, label) {
+// Nothing may widen the page: not main, not a panel, not a card, row or heading (long unbroken user text).
+async function assertNoOverflow(page, label) {
+  const o = await page.evaluate(() => {
+    const over = (el) => el.scrollWidth > el.clientWidth + 1;
+    const m = document.querySelector('main');
+    return {
+      doc: [document.documentElement.scrollWidth, innerWidth],
+      main: [m.scrollWidth, m.clientWidth],
+      wide: [...document.querySelectorAll('aside, [data-step-id], [data-run-id], [data-protocol-id], h2, h3, section[data-phase-id], [data-phase-status]')].filter(over).map((e) => `${e.tagName}${e.dataset.stepId ? `[${e.dataset.stepId}]` : ''} ${e.scrollWidth}>${e.clientWidth}`).slice(0, 5),
+    };
+  });
+  assert.ok(o.doc[0] <= o.doc[1], `${label}: the page scrolls horizontally (${o.doc})`);
+  assert.ok(o.main[0] <= o.main[1] + 1, `${label}: main scrolls horizontally (${o.main}): something is wider than the page`);
+  assert.deepEqual(o.wide, [], `${label}: content overflows its box`);
+}
+
+// Wide viewports put the step panel beside the board, narrow ones (below lg) stack it under the board.
+async function assertPanelPlacement(page, label) {
+  const [b, d, w] = [await board(page).boundingBox(), await details(page).boundingBox(), page.viewportSize().width];
+  if (w >= 1024) assert.ok(b.x + b.width <= d.x + 0.5, `${label}: the board overlaps the step panel`);
+  else assert.ok(d.y >= b.y + b.height - 0.5 && d.x >= 0 && d.x + d.width <= w + 0.5, `${label}: the panel should sit under the board, inside the viewport`);
+}
+
+// Arrow curves stay inside their column's gutter, however many overlap.
+async function assertArrowsInGutter(page, label) {
+  const bad = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].filter((p) => {
+    const list = p.ownerSVGElement.parentElement.getBoundingClientRect();
+    return p.getBoundingClientRect().right > list.right + 0.5;
+  }).map((p) => `${p.dataset.from}>${p.dataset.to}`));
+  assert.deepEqual(bad, [], `${label}: arrows escape the gutter`);
+}
+
+async function assertArrows(page, label, expected = 2) {
   const arrows = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].map((p) => {
     const section = p.closest('section');
     const m = p.getScreenCTM();
@@ -69,7 +103,7 @@ async function assertArrows(page, label) {
     const mid = (id) => { const b = section.querySelector(`[data-step-id="${id}"]`).getBoundingClientRect(); return [b.right, (b.top + b.bottom) / 2]; };
     return { from: p.dataset.from, to: p.dataset.to, start: at(0), end: at(p.getTotalLength()), a: mid(p.dataset.from), b: mid(p.dataset.to) };
   }));
-  assert.equal(arrows.length, 2, `${label}: one arrow per dependency edge`);
+  assert.equal(arrows.length, expected, `${label}: one arrow per dependency edge`);
   for (const a of arrows) {
     const near = (p, q, what) => assert.ok(Math.hypot(p[0] - q[0], p[1] - q[1]) <= 2, `${label}: arrow ${a.from}>${a.to} ${what} ${p} is not at ${q}`);
     near(a.start, a.a, 'starts at the dependency card');
@@ -77,11 +111,6 @@ async function assertArrows(page, label) {
   }
 }
 
-async function assertBoardBesideForm(page, label) {
-  const b = await board(page).boundingBox();
-  const d = await details(page).boundingBox();
-  assert.ok(b.x + b.width <= d.x + 0.5, `${label}: the board overlaps the step panel`);
-}
 
 // ---- editor helpers ----
 async function editStep(page, locator, spec) {
@@ -145,7 +174,7 @@ async function main() {
     // 3. Layout: columns side by side, cards stacked, arrows end on the cards, the panel clear of the board
     await assertLayout(page, '1440');
     await assertArrows(page, '1440');
-    await assertBoardBesideForm(page, '1440');
+    await assertPanelPlacement(page, '1440');
     await page.emulateMedia({ colorScheme: 'light' });
     await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
     await shot(page, '03-editor-light');
@@ -158,7 +187,7 @@ async function main() {
     for (let i = 0; i < 4; i++) await page.getByRole('button', { name: 'Add phase' }).click();
     assert.equal(await page.locator('section[data-phase-id]').count(), 6);
     await assertLayout(page, '900 × 6 phases');
-    await assertBoardBesideForm(page, '900 × 6 phases');
+    await assertPanelPlacement(page, '900 × 6 phases');
     const scrolls = await board(page).evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
     assert.ok(scrolls.sw > scrolls.cw, `the board itself scrolls at 900 px (${scrolls.sw} > ${scrolls.cw})`);
     await shot(page, '03-editor-narrow-six-phases');
@@ -183,6 +212,7 @@ async function main() {
     assert.equal(after.description, stored.description, 'nothing was saved over the other edit');
     assert.equal(await page.getByLabel('Description', { exact: true }).inputValue(), 'Edited in the UI', 'the draft is kept');
     await shot(page, '04-revision-conflict');
+    await assertContrast(page, 'conflict alerts (light)');
     await page.getByRole('button', { name: 'Reload' }).click();
     await page.getByRole('button', { name: 'Discard and reload' }).click();
     await page.getByText('rev 2').waitFor();
@@ -231,6 +261,7 @@ async function main() {
     await until(async () => (await runPhase(page, 'build').getAttribute('data-phase-status')) === 'complete', 'Build complete');
     assert.equal(await runPhase(page, 'ship').getAttribute('data-phase-status'), 'active');
     await shot(page, '07-check-passed');
+    await assertContrast(page, 'run with complete/passed/active (light)');
     await g.assertClean('check');
 
     // 8. Human sign-off with a content artifact
@@ -261,6 +292,13 @@ async function main() {
     assert.match(await cleared.innerText(), /reopened/);
     await panel.getByRole('region', { name: 'Trail' }).getByText('reopened', { exact: true }).first().waitFor();
     await shot(page, '09-reopened');
+    await assertContrast(page, 'run with in-progress/done/locked (light)');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await shot(page, '09-reopened-dark');
+    await assertContrast(page, 'run with in-progress/done/locked (dark)');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
     await g.assertClean('reopen');
 
     // 10. Reassign: unassign, then assign the conductor again
@@ -275,10 +313,80 @@ async function main() {
     await shot(page, '10-reassigned');
     await g.assertClean('reassign');
 
+    // 11. Long unbroken user text and a heavy fan-in must not widen anything or escape the gutter
+    const LONG = (c, n) => c.repeat(n);
+    const free = (id, title) => ({ id, title, dod: '', type: 'freeform', dependsOn: [] });
+    const fan = Array.from({ length: 30 }, (_, i) => free(`f${i}`, `Fan ${i}`));
+    const stress = await http('POST', '/api/protocols', {
+      name: LONG('N', 200),
+      description: LONG('D', 3000),
+      phases: [
+        { id: 'fan', title: LONG('P', 120), steps: [
+          { ...free('wide', LONG('W', 200)), dod: Array.from({ length: 190 }, (_, i) => `line ${i} of a very long definition of done`).join('\n') },
+          ...fan,
+          { ...free('hub', 'Hub'), dependsOn: fan.map((f) => f.id) },
+        ] },
+        { id: 'after', title: 'After', steps: [{ id: 'sign', title: 'Sign', dod: '', type: 'human', dependsOn: [] }] },
+      ],
+    });
+    assert.equal(stress.status, 201, JSON.stringify(stress.json));
+    const stressId = stress.json.protocol.id;
+
+    await page.goto(`${srv.url}/?view=protocols`);
+    await page.locator(`[data-protocol-id="${stressId}"]`).waitFor();
+    await assertNoOverflow(page, 'protocol list with a 3000-char description');
+    const newBtn = await page.getByRole('button', { name: 'New protocol' }).boundingBox();
+    assert.ok(newBtn.x + newBtn.width <= DESKTOP.width, 'the New protocol button stays on screen');
+    await shot(page, '12-long-protocol-list');
+
+    await page.goto(`${srv.url}/?view=protocol&id=${stressId}`);
+    await page.getByLabel('Name', { exact: true }).waitFor();
+    await page.locator('path[data-from]').first().waitFor({ state: 'attached' });
+    await card(page, 'wide').click();
+    await assertNoOverflow(page, 'editor with long names and a 31-step column');
+    await assertArrows(page, 'fan-in', 30);
+    await assertArrowsInGutter(page, 'fan-in');
+    const dod = await stepForm(page).getByLabel('Definition of done').boundingBox();
+    assert.ok(dod.height <= 280, `a 190-line definition of done is capped (${dod.height}px)`);
+    await shot(page, '13-long-editor');
+    await card(page, 'hub').scrollIntoViewIfNeeded();
+    await shot(page, '13-fan-in');
+    await g.assertClean('long editor');
+
+    const longRun = (await http('POST', '/api/runs', { protocolId: stressId, title: LONG('R', 200), project: 'demo', conductorSessionId: 'c0nd0001' })).json.run;
+    await mcp('submit_proof', { runId: longRun.id, stepId: 'f0', proof: `${LONG('A', 300)} ${LONG('b', 60)}`, artifacts: [{ content: LONG('C', 500), label: LONG('L', 150) }] }, CONDUCTOR);
+    await page.goto(`${srv.url}/?view=run&id=${longRun.id}&step=f0`);
+    await page.getByRole('region', { name: 'Trail' }).waitFor();
+    await assertNoOverflow(page, 'run with a 200-char title and a long proof token');
+    await shot(page, '14-long-run');
+    await g.assertClean('long run');
+
+    await page.getByRole('button', { name: '← Runs' }).click();
+    await page.locator(`[data-run-id="${longRun.id}"]`).waitFor();
+    await assertNoOverflow(page, 'run list with a 200-char title');
+    await shot(page, '15-long-run-list');
+
+    // 12. Narrow viewports: the panel stacks under the board and nothing overflows
+    for (const width of [500, 400]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${srv.url}/?view=run&id=${runId}&step=design`);
+      await page.getByRole('region', { name: 'Trail' }).waitFor();
+      await assertNoOverflow(page, `run at ${width}`);
+      await assertPanelPlacement(page, `run at ${width}`);
+      await shot(page, `16-narrow-run-${width}`);
+      await page.goto(`${srv.url}/?view=protocol&id=${protocolId}`);
+      await card(page, 'design').click();
+      await assertNoOverflow(page, `editor at ${width}`);
+      await assertPanelPlacement(page, `editor at ${width}`);
+      await shot(page, `16-narrow-editor-${width}`);
+    }
+    await page.setViewportSize(DESKTOP);
+    await g.assertClean('narrow');
+
     // The run list shows the run with its progress.
-    await page.getByRole('button', { name: 'Runs', exact: true }).click();
+    await page.goto(`${srv.url}/?view=runs&status=active`);
     await page.locator(`[data-run-id="${runId}"]`).waitFor();
-    await shot(page, '11-run-list');
+    await shot(page, '17-run-list');
     await g.assertClean('run list');
   }, { headless: true, viewport: DESKTOP });
 }

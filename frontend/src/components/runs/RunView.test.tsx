@@ -62,10 +62,11 @@ describe('RunDetail', () => {
     expect(sub.getByText(/submitted by worker w0rker0a/)).toBeTruthy();
   });
 
-  it('shows the accepted submission, last cleared (event and by), the dropped-entries notice and every trail entry kind', async () => {
+  it('shows a done step\u2019s sign-off (where an accepted submission lives), last cleared (event and by), the dropped-entries notice and every trail entry kind', async () => {
     await open('design');
     const p = within(panel());
-    expect(p.getByRole('region', { name: 'Accepted submission' })).toBeTruthy();
+    expect(p.getByRole('region', { name: 'Sign-off' }).textContent).toContain('accepted by conductor c0nd0001');
+    expect(p.queryByRole('region', { name: 'Pending submission' })).toBeNull();
     const cleared = p.getByRole('region', { name: 'Last cleared' });
     expect(cleared.textContent).toMatch(/reopened at .* by human/);
     expect(within(cleared).getByText('Older proof')).toBeTruthy();

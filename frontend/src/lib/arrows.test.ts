@@ -46,4 +46,17 @@ describe('arrowPaths', () => {
   it('skips an edge whose card was not measured', () => {
     expect(arrowPaths(cards, [['a', 'zzz']])).toEqual([]);
   });
+
+  it('keeps every bow inside [gutter, maxBow] under heavy fan-in, still distinct per overlapping span', () => {
+    const many: Record<string, { top: number; bottom: number; right: number }> = {};
+    for (let i = 0; i <= 30; i++) many[`s${i}`] = { top: i * 50, bottom: i * 50 + 40, right: 200 };
+    const edges = Array.from({ length: 30 }, (_, i): [string, string] => [`s${i}`, 's30']);
+    const bows = arrowPaths(many, edges, { gutter: 8, maxBow: 28 }).map((p) => Number(/C (\S+) /.exec(p.d)![1]) - 200);
+    expect(bows).toHaveLength(30);
+    expect(Math.min(...bows)).toBeGreaterThanOrEqual(8);
+    expect(Math.max(...bows)).toBeLessThanOrEqual(28);
+    expect(new Set(bows.map((b) => b.toFixed(6))).size).toBe(30);
+    const uncapped = arrowPaths(many, edges, { gutter: 8 }).map((p) => Number(/C (\S+) /.exec(p.d)![1]) - 200);
+    expect(Math.max(...uncapped)).toBeGreaterThan(28);
+  });
 });

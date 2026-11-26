@@ -70,7 +70,15 @@ Routes live in the query string and change with `history.replaceState` only (plu
 - A reload replaces the draft only when clean, or when the editor just saved or was told to discard. Otherwise the view shows "This protocol changed elsewhere (now revision N)" and keeps the edits.
 - Save sends `revision` of the baseline. On `REVISION_CONFLICT` it shows the conflict and sends nothing more until "Overwrite with my version" (a PUT with `details.revision`) or "Reload" (confirmed discard).
 - `draft.ts` operations are pure. They keep the structure the validator checks cheaply: no dangling, self or cross-phase dependency, and the type's field matches the type. Everything else is the server's validator.
-- Arrow geometry: `DependencyArrows` measures each `[data-step-id]` card against the column's list container (`relative`, right gutter `pr-8`) and calls `arrowPaths`. It recomputes in a layout effect and on a `ResizeObserver` of the container. Each curve runs from the dependency's right-edge midpoint to the dependent's, bowing into the gutter, with `BOW_STEP` more per overlapping span.
+- Reload adoption: the editor adopts a fetched copy while dirty only when its revision is the one this editor's own PUT returned (`wrote`). "Discard" is a separate explicit GET.
+- Arrow geometry: `DependencyArrows` measures each `[data-step-id]` card against the column's list container (`relative`, right gutter `pr-8`) and calls `arrowPaths`. It recomputes in a layout effect and on a `ResizeObserver` of the container. Each curve runs from the dependency's right-edge midpoint to the dependent's, bowing into the gutter, with `BOW_STEP` more per overlapping span, compressed into `[GUTTER_BOW, MAX_BOW]` so a heavy fan-in stays inside the `pr-8` gutter.
+
+## Layout rules
+
+- `body` sets `overflow-wrap: anywhere` and `.grid > *, .flex > *` get `min-width: 0` (`src/index.css`): a long unbroken user string wraps and cannot widen a track. List rows clamp long descriptions and titles (`line-clamp`).
+- Long-form textareas are capped (`max-h-64`, in `components/ui/textarea.tsx`).
+- The step panel sits beside the board from `lg` (1024 px) up and stacks under it below.
+- Badge, alert and status-line text is `text-foreground` on a tinted background with a hue border, for 4.5:1 contrast in both themes.
 
 ## Rendering user content
 
@@ -121,4 +129,7 @@ It asserts:
 - layout (1440×900 and 900×800 with six phases): columns side by side, cards stacked, every arrow ends within 2 px of its cards' right-edge midpoints, the step panel clear of the board, the page never scrolls horizontally, the board does at 900 px; light and dark;
 - a revision conflict keeps the draft and the other edit;
 - a run: Ship locked, proof via MCP updates the open page without reload, run check, human sign-off (the fake cc receives the conductor message), reopen cascade, unassign and reassign;
+- no overflow: `main`, every panel, card, list row and heading have `scrollWidth ≤ clientWidth`, with 200-char unbroken names and titles, a 3000-char description, a 190-line definition of done, a long proof token and artifact label, and a 30-edge fan-in whose arrows stay inside the gutter;
+- narrow widths (500 and 400 px): the panel stacks under the board and nothing overflows;
+- contrast of badge, alert and status text is at least 4.5:1, light and dark;
 - no CSP violation or console error after any page (only the two host URLs' standalone failures and a deliberately provoked 409 are tolerated).

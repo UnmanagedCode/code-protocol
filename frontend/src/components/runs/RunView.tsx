@@ -52,8 +52,8 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
       </div>
       {res.error && <ErrorNotice error={res.error} />}
       <PhaseProgress phases={run.phases} />
-      <div className="flex items-start gap-4">
-        <div role="group" aria-label="Phases" className="flex min-w-0 flex-1 items-start gap-4 overflow-x-auto pb-2">
+      <div className="flex flex-col items-start gap-4 lg:flex-row">
+        <div role="group" aria-label="Phases" className="flex w-full min-w-0 items-start gap-4 overflow-x-auto pb-2 lg:flex-1">
           {run.phases.map((p) => (
             <section key={p.id} aria-label={`Phase: ${p.title}`} data-phase-id={p.id} data-phase-status={p.status} className="flex w-72 shrink-0 flex-col gap-2 rounded-lg border bg-card p-3 text-card-foreground">
               <h3 className="text-sm font-semibold">{p.title}</h3>
@@ -69,8 +69,8 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
             </section>
           ))}
         </div>
-        <aside aria-label="Step details" className="w-96 shrink-0 rounded-lg border bg-card p-4 text-card-foreground">
-          {stepId ? <StepPanel run={run} stepId={stepId} onChanged={res.reload} /> : <p className="text-sm text-muted-foreground">Select a step to see its proof and actions.</p>}
+        <aside aria-label="Step details" className="w-full min-w-0 shrink-0 rounded-lg lg:w-96 border bg-card p-4 text-card-foreground">
+          {stepId ? <StepPanel key={stepId} run={run} stepId={stepId} onChanged={res.reload} /> : <p className="text-sm text-muted-foreground">Select a step to see its proof and actions.</p>}
         </aside>
       </div>
     </div>

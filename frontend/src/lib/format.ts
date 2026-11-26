@@ -3,6 +3,10 @@ import type { Actor } from './types.ts';
 /** `human`, `conductor c0nd0001`, … */
 export const who = (a: Actor | null | undefined): string => (a ? (a.sessionId ? `${a.kind} ${a.sessionId}` : a.kind) : 'unknown');
 
+/** `Label · sessionId · status`, tolerating the null label and status the backend may send. */
+export const conductorLabel = (c: { sessionId: string; displayLabel: string | null; status: string | null }): string =>
+  `${c.displayLabel ?? 'Conductor'} · ${c.sessionId} · ${c.status ?? 'unknown'}`;
+
 /** A local, readable date-time; an unparseable value is shown as written. */
 export function when(iso: string | null | undefined): string {
   if (!iso) return '—';

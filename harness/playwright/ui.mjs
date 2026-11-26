@@ -54,3 +54,41 @@ export async function guard(page) {
     },
   };
 }
+
+/**
+ * Fails when text in a badge, alert or status line has less than `min`:1 contrast against its effective
+ * background (every ancestor's background composited, so the tinted pills are measured as drawn).
+ */
+export async function assertContrast(page, label, min = 4.5) {
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+  const low = await page.evaluate((limit) => {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const paint = (css) => {
+      ctx.fillStyle = '#010203';
+      ctx.fillStyle = css;
+      if (ctx.fillStyle === '#010203' && css !== '#010203') throw new Error(`unparseable colour ${css}`);
+      ctx.fillRect(0, 0, 1, 1);
+    };
+    const pixel = () => [...ctx.getImageData(0, 0, 1, 1).data];
+    const lum = ([r, g, b]) => { const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const out = [];
+    const els = document.querySelectorAll('[data-slot=badge], [data-slot=alert], [data-slot=alert] *, [role=status]');
+    for (const el of els) {
+      if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+      const chain = [];
+      for (let e = el; e; e = e.parentElement) chain.unshift(e);
+      ctx.clearRect(0, 0, 1, 1);
+      paint('#ffffff');
+      for (const e of chain) paint(getComputedStyle(e).backgroundColor);
+      const bg = pixel();
+      paint(`rgb(${bg[0]} ${bg[1]} ${bg[2]})`);
+      paint(getComputedStyle(el).color);
+      const fg = pixel();
+      const [a, b] = [lum(fg), lum(bg)];
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      if (ratio < limit) out.push(`${ratio.toFixed(2)}:1 "${el.textContent.trim().slice(0, 30)}"`);
+    }
+    return out;
+  }, min);
+  if (low.length > 0) throw new Error(`${label}: low contrast: ${low.join('; ')}`);
+}

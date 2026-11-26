@@ -57,6 +57,12 @@ describe('AssignConductor', () => {
     expect(within(document.body).getByText('cc is unreachable (CONDUCTOR_UNAVAILABLE)')).toBeTruthy();
   });
 
+  it('labels a conductor whose displayLabel and status are null', async () => {
+    await setup(brief(), { 'GET api/conductors': { conductors: [{ sessionId: 'c0nd0003', displayLabel: null, status: null }] } });
+    const select = screen.getByLabelText('Assign conductor') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Assign…', 'Conductor · c0nd0003 · unknown']);
+  });
+
   it('notes that a child run’s assignment applies to the whole run tree', async () => {
     await setup(brief(undefined, { parent: { runId: 'r-parent0000', stepId: 'sub' } }));
     expect(screen.getByText(/applies to the whole run tree/)).toBeTruthy();

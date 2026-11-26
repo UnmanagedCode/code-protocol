@@ -13,7 +13,7 @@ export function PhaseBoard({ draft, selectedId, errors, onChange, onSelect }: {
   onSelect: (stepId: string) => void;
 }) {
   return (
-    <div role="group" aria-label="Phases" className="flex min-w-0 flex-1 items-start gap-4 overflow-x-auto pb-2">
+    <div role="group" aria-label="Phases" className="flex w-full min-w-0 items-start gap-4 overflow-x-auto pb-2 lg:flex-1">
       {draft.phases.map((p, pi) => (
         <PhaseColumn key={`${pi}`} draft={draft} pi={pi} selectedId={selectedId} errors={errors} onChange={onChange} onSelect={onSelect} />
       ))}

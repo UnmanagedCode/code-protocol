@@ -7,7 +7,7 @@ export function SubmissionView({ title, submission, cleared }: { title: string; 
   return (
     <section aria-label={title} className="grid gap-2 rounded-md border p-3">
       <h4 className="text-sm font-semibold">{title}</h4>
-      {cleared && <p className="text-xs text-warning">{cleared.event} at {when(cleared.at)} by {who(cleared.by)}</p>}
+      {cleared && <p className="text-xs font-medium">{cleared.event} at {when(cleared.at)} by {who(cleared.by)}</p>}
       <pre className="max-h-64 overflow-auto rounded bg-muted p-2 text-xs whitespace-pre-wrap break-words">{submission.proof}</pre>
       <p className="text-xs text-muted-foreground">
         submitted by {who(submission.submittedBy)} at {when(submission.submittedAt)}

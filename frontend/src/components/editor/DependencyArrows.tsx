@@ -2,6 +2,10 @@ import { useId, useLayoutEffect, useState } from 'react';
 import { arrowPaths, type ArrowPath, type CardBox } from '@/lib/arrows';
 import type { StepDef } from '@/lib/types';
 
+// The column's list container has a `pr-8` (32 px) gutter; a cubic with control offset b peaks at 0.75 b.
+const GUTTER_BOW = 8;
+const MAX_BOW = 28;
+
 /**
  * The dependency arrows of one phase, drawn over its list container (the `relative` element whose right
  * gutter they bow into). Card boxes are measured relative to that container, so the svg's user space is
@@ -24,7 +28,7 @@ export function DependencyArrows({ container, steps }: { container: HTMLElement 
         const r = el.getBoundingClientRect();
         boxes[el.dataset.stepId!] = { top: r.top - origin.top, bottom: r.bottom - origin.top, right: r.right - origin.left };
       });
-      setPaths(arrowPaths(boxes, edges));
+      setPaths(arrowPaths(boxes, edges, { gutter: GUTTER_BOW, maxBow: MAX_BOW }));
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;

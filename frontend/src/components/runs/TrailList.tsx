@@ -25,7 +25,7 @@ export function TrailList({ trail, dropped }: { trail: TrailEntry[]; dropped: nu
   return (
     <section aria-label="Trail" className="grid gap-2">
       <h4 className="text-sm font-semibold">Trail</h4>
-      {dropped > 0 && <p className="text-xs text-warning">{dropped} older {dropped === 1 ? 'entry was' : 'entries were'} dropped</p>}
+      {dropped > 0 && <p className="rounded border border-warning/50 bg-warning/10 px-2 py-1 text-xs">{dropped} older {dropped === 1 ? 'entry was' : 'entries were'} dropped</p>}
       {trail.length === 0 && <p className="text-xs text-muted-foreground">No activity yet.</p>}
       <ol className="grid gap-2">
         {trail.map((t, i) => (

@@ -54,10 +54,15 @@ describe('sign-off', () => {
     expect((panel().getByLabelText('Proof') as HTMLTextAreaElement).value).toBe('ok');
   });
 
-  it('is not offered on a done human step, nor on a non-human step', async () => {
+  it('is not offered on a done human step', async () => {
     await open('release');
     expect(panel().queryByRole('button', { name: 'Sign off' })).toBeNull();
-    document.body.innerHTML = '';
+  });
+
+  it.each(['implement', 'tests', 'review', 'vote', 'child'])('is not offered on the non-human step %s', async (id) => {
+    await open(id);
+    expect(panel().queryByRole('button', { name: 'Sign off' })).toBeNull();
+    expect(panel().queryByRole('form', { name: 'Sign off' })).toBeNull();
   });
 });
 
@@ -133,5 +138,34 @@ describe('what a human cannot do here', () => {
         expect(n, `${id}: ${n}`).toMatch(allowed);
       }
     }
+  });
+
+});
+
+describe('switching steps', () => {
+  const twoChecks = () => {
+    const run = runView();
+    const first = run.phases[0]!.steps.find((s) => s.id === 'tests')!;
+    run.phases[0]!.steps.push({ ...first, id: 'lint', title: 'Lint', check: null });
+    return run;
+  };
+
+  it('does not carry one step\u2019s running check or refusal over to another step', async () => {
+    const run = twoChecks();
+    stubFetch({ [`GET api/runs/${ID}`]: { run }, 'GET api/conductors': { conductors }, [step('tests', 'check')]: json({ run: {}, step: {} }, 202), [step('lint', 'check')]: refusal(409, 'CHECK_RUNNING', 'lint is busy') });
+    const { rerender } = render(<RunDetail id={ID} stepId="tests" />);
+    await screen.findByRole('heading', { name: 'Release 1.0' });
+    await user.click(panel().getByRole('button', { name: 'Run check' }));
+    await settle();
+    expect(panel().getByText('running')).toBeTruthy();
+
+    rerender(<RunDetail id={ID} stepId="lint" />);
+    expect(panel().queryByText('running')).toBeNull();
+    expect((panel().getByRole('button', { name: 'Run check' }) as HTMLButtonElement).disabled).toBe(false);
+    await user.click(panel().getByRole('button', { name: 'Run check' }));
+    expect(await panel().findByText('lint is busy (CHECK_RUNNING)')).toBeTruthy();
+
+    rerender(<RunDetail id={ID} stepId="tests" />);
+    expect(panel().queryByText('lint is busy (CHECK_RUNNING)')).toBeNull();
   });
 });

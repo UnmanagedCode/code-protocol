@@ -83,7 +83,7 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
     phases: [
       { id: 'build', title: t('Build'), status: 'active', steps: [
         base('design', t('Design'), 'freeform', {
-          status: 'done', dod: t('Design is done'), submission: doneSubmission,
+          status: 'done', dod: t('Design is done'), signoff: doneSubmission,
           lastCleared: { event: 'reopened', at: AT, by: HUMAN, submission: submission(t, { proof: t('Older proof') }) },
           trail, trailDropped: 4,
         }),

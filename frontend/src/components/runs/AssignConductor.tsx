@@ -5,6 +5,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { useResource } from '@/hooks/useResource';
 import { send } from '@/lib/api';
 import { endpoints } from '@/lib/endpoints';
+import { conductorLabel } from '@/lib/format';
 import type { Conductor, RunBrief } from '@/lib/types';
 
 /** Shows the run tree's conductor and assigns another live `.conduct` session, or none. */
@@ -38,7 +39,7 @@ export function AssignConductor({ run, onChanged }: { run: RunBrief; onChanged: 
         <label htmlFor={`${uid}-assign`} className="sr-only">Assign conductor</label>
         <NativeSelect id={`${uid}-assign`} size="sm" value="" disabled={busy} onChange={(e) => { if (e.target.value) void assign(e.target.value); }}>
           <option value="">Assign…</option>
-          {conductors.map((c) => <option key={c.sessionId} value={c.sessionId}>{c.displayLabel} · {c.sessionId} · {c.status}</option>)}
+          {conductors.map((c) => <option key={c.sessionId} value={c.sessionId}>{conductorLabel(c)}</option>)}
         </NativeSelect>
         <Button type="button" variant="outline" size="sm" disabled={busy || current === null} onClick={() => void assign(null)}>Unassign</Button>
       </div>

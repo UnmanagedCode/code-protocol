@@ -58,6 +58,18 @@ describe.each(PAYLOADS)('payload %s', (payload) => {
       expect(pageText(form)).toContain(payload);
       assertNoMarkup(container);
     }
+    // The quorum and sub-protocol forms: a step switched to each type (the sub-protocol choices are fetched protocol names).
+    await user.click(container.querySelector<HTMLElement>('[data-step-id="design"]')!);
+    for (const type of ['quorum', 'subprotocol']) {
+      await user.selectOptions(screen.getByLabelText('Type'), type);
+      await settle();
+      const form = screen.getByRole('form', { name: /Step:/ });
+      expect(within(form).getByLabelText(type === 'quorum' ? 'Approvals required' : 'Sub-protocol')).toBeTruthy();
+      expect(pageText(form)).toContain(payload);
+      assertNoMarkup(container);
+    }
+    const options = [...screen.getByLabelText('Sub-protocol').querySelectorAll('option')].map((o) => o.textContent);
+    expect(options).toContain(payload);
   });
 
   it('is text in the run list and the start-run dialog, conductor labels included', async () => {

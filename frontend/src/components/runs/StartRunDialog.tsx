@@ -8,6 +8,7 @@ import { Field } from '@/components/Field';
 import { useResource } from '@/hooks/useResource';
 import { send } from '@/lib/api';
 import { endpoints } from '@/lib/endpoints';
+import { conductorLabel } from '@/lib/format';
 import { navigate } from '@/lib/route';
 import type { Conductor, ProtocolSummary, RunView } from '@/lib/types';
 
@@ -64,7 +65,7 @@ function StartRunForm({ onClose }: { onClose: () => void }) {
       <Field label="Conductor" htmlFor={`${uid}-conductor`}>
         <NativeSelect className="w-full" id={`${uid}-conductor`} value={conductor} onChange={(e) => setConductor(e.target.value)}>
           <option value="">none</option>
-          {(conductors.data?.conductors ?? []).map((c) => <option key={c.sessionId} value={c.sessionId}>{c.displayLabel} · {c.sessionId} · {c.status}</option>)}
+          {(conductors.data?.conductors ?? []).map((c) => <option key={c.sessionId} value={c.sessionId}>{conductorLabel(c)}</option>)}
         </NativeSelect>
       </Field>
       {conductors.error && <ErrorNotice error={conductors.error} />}

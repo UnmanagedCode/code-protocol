@@ -60,7 +60,7 @@ export function StepPanel({ run, stepId, onChanged }: { run: RunView; stepId: st
 
       {error !== null && <ErrorNotice error={error} />}
 
-      {step.submission && <SubmissionView title={step.submission.acceptedBy ? 'Accepted submission' : 'Pending submission'} submission={step.submission} />}
+      {step.submission && <SubmissionView title="Pending submission" submission={step.submission} />}
       {step.signoff && <SubmissionView title="Sign-off" submission={step.signoff} />}
       {step.lastCleared && <LastClearedView cleared={step.lastCleared} />}
 
@@ -69,7 +69,7 @@ export function StepPanel({ run, stepId, onChanged }: { run: RunView; stepId: st
       {step.type === 'command' && (
         <div className="grid gap-2">
           {step.check && <CheckResultView check={step.check} />}
-          {running && <p role="status" className="text-sm text-warning">running</p>}
+          {running && <p role="status" className="text-sm font-medium">running</p>}
           {step.status !== 'done' && <div><Button type="button" variant="outline" size="sm" disabled={running} onClick={() => void runCheck()}>Run check</Button></div>}
         </div>
       )}

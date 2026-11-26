@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { groupErrors, parseErrors } from './validationErrors.ts';
 
 const errors = [
-  { path: 'phases[0].title', code: 'FIELD_INVALID', message: 'is required' },
-  { path: 'phases[0].steps[1].command.shell', code: 'FIELD_INVALID', message: 'is required' },
+  { path: 'phases[0].title', code: 'FIELD_INVALID', message: 'phase title is required' },
+  { path: 'phases[0].steps[1].command.shell', code: 'FIELD_INVALID', message: 'shell is required' },
   { path: 'phases[0].steps[1].dependsOn', code: 'DEPENDENCY_CYCLE', message: 'a -> b -> a' },
   { path: 'phases[1].steps[0].items[2].id', code: 'DUPLICATE_ID', message: 'used twice' },
   { path: 'phases', code: 'SUBPROTOCOL_CYCLE', message: 'reaches itself' },
@@ -15,14 +15,15 @@ describe('groupErrors', () => {
   const g = groupErrors(errors);
 
   it('places a phase-level error on its phase, not on its steps', () => {
-    expect(g.forPhase(0)).toEqual(['is required']);
+    expect(g.forPhase(0)).toEqual(['phase title is required']);
     expect(g.forPhase(1)).toEqual([]);
-    expect(g.forStep(0, 1)).not.toContain('is required\u0000');
+    expect(g.forStep(0, 0)).toEqual([]);
+    expect(g.forStep(0, 1)).not.toContain('phase title is required');
   });
 
   it('places step and field errors on their step and field', () => {
-    expect(g.forStep(0, 1)).toEqual(['is required', 'a -> b -> a']);
-    expect(g.forField(0, 1, 'command')).toEqual(['is required']);
+    expect(g.forStep(0, 1)).toEqual(['shell is required', 'a -> b -> a']);
+    expect(g.forField(0, 1, 'command')).toEqual(['shell is required']);
     expect(g.forField(0, 1, 'dependsOn')).toEqual(['a -> b -> a']);
     expect(g.forField(1, 0, 'items')).toEqual(['used twice']);
     expect(g.forStep(1, 0)).toEqual(['used twice']);
