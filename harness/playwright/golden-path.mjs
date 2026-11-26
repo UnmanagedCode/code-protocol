@@ -138,10 +138,10 @@ async function editStep(page, locator, spec) {
 
 async function main() {
   await withPage(async (page, { context }) => {
-    // withPage prints every console error, including the 409 step 4 provokes on purpose; `guard` already fails on
-    // each unexpected one with its message, so the relay would only add noise to a passing run.
+    // withPage's relay also prints the 409 step 4 provokes on purpose. Swap it for one that prints console
+    // warnings only (`guard` records errors, not warnings), so a page warning still shows up in the output.
     context.removeAllListeners('console');
-    context.removeAllListeners('weberror');
+    context.on('console', (m) => { if (m.type() === 'warning') console.log(`[page warning] ${m.text()}`); });
     const g = await guard(page);
 
     // 1. Empty list; the page got cc's two root files

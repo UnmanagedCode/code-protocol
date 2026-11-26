@@ -25,6 +25,16 @@ const load = async (page) => { await page.goto(`${PAGE}/`); await page.getByRole
 const newProtocol = async () => (await api('POST', '/api/protocols', { name: 'Guard', phases: [{ id: 'a', title: 'A', steps: [{ id: 's', title: 'S', dod: '', type: 'freeform', dependsOn: [] }] }] })).json.protocol;
 const put = (page, id, revision) => page.evaluate(({ url, rev }) => fetch(url, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: rev, name: 'x', phases: [{ id: 'a', title: 'A', steps: [{ id: 's', title: 'S', dod: '', type: 'freeform', dependsOn: [] }] }] }) }).then((r) => r.status), { url: `api/protocols/${id}`, rev: revision });
 
+const del = (page, id) => page.evaluate((url) => fetch(url, { method: 'DELETE' }).then((r) => r.status), `api/protocols/${id}`);
+const step = { id: 's', title: 'S', dod: '', type: 'freeform', dependsOn: [] };
+// A protocol another one uses as a sub-protocol: DELETE on it is refused with 409 PROTOCOL_IN_USE.
+const usedProtocol = async () => {
+  const child = await newProtocol();
+  const parent = await api('POST', '/api/protocols', { name: 'Parent', phases: [{ id: 'a', title: 'A', steps: [{ ...step, type: 'subprotocol', protocolId: child.id }] }] });
+  assert.equal(parent.status, 201, JSON.stringify(parent.json));
+  return child;
+};
+
 const cases = [
   ['clean load passes, and the page got both cc root files (the host seam serves what live cc serves)', async (page, g) => {
     const seen = {};
@@ -86,6 +96,38 @@ const cases = [
     await page.evaluate(() => fetch('api/protocols/p-0000000000'));
     await done();
     await rejects(g.assertClean('other'), '404', 'p-0000000000');
+  }],
+  ['inside a PUT-409 window the same 409 on another protocol fails (the window is scoped by path)', async (page, g) => {
+    await load(page);
+    const [a, b] = [await newProtocol(), await newProtocol()];
+    const done = g.expectFailure({ method: 'PUT', path: `${PLUGIN_PATH}/api/protocols/${a.id}`, status: 409 });
+    assert.equal(await put(page, a.id, a.revision + 5), 409);
+    assert.equal(await put(page, b.id, b.revision + 5), 409);
+    await done();
+    await rejects(g.assertClean('other path'), '409', b.id);
+  }],
+  ['inside a PUT-409 window a DELETE 409 on the same path fails (the window is scoped by method)', async (page, g) => {
+    await load(page);
+    const p = await usedProtocol();
+    const done = g.expectFailure({ method: 'PUT', path: `${PLUGIN_PATH}/api/protocols/${p.id}`, status: 409 });
+    assert.equal(await put(page, p.id, p.revision + 5), 409);
+    assert.equal(await del(page, p.id), 409);
+    await done();
+    await rejects(g.assertClean('other method'), '409', 'DELETE', p.id);
+  }],
+  ['a console.error fails (the console listener records errors)', async (page, g) => {
+    await load(page);
+    const logged = page.waitForEvent('console', (m) => m.type() === 'error');
+    await page.evaluate(() => console.error('guard-check boom'));
+    await logged;
+    await rejects(g.assertClean('console'), 'console:', 'guard-check boom');
+  }],
+  ['an uncaught exception fails (the pageerror listener records it)', async (page, g) => {
+    await load(page);
+    const thrown = page.waitForEvent('pageerror');
+    await page.evaluate(() => { setTimeout(() => { throw new Error('guard-check uncaught'); }, 0); });
+    await thrown;
+    await rejects(g.assertClean('pageerror'), 'pageerror:', 'guard-check uncaught');
   }],
   ['navigating away from a live stream is tolerated (eventsource ERR_ABORTED on api/events)', async (page, g) => {
     await load(page);
