@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listFiles, listUiCode, read, blankComments, openingTags, hasSpread, UI_CODE_EXTS } from './_sourceScan.mjs';
+import { listFiles, listUiCode, read, blankComments, openingTags, hasSpread, UI_CODE_EXTS, ROOT } from './_sourceScan.mjs';
 
 // DOM-safety guards over the UI's product source. A plugin page is same-origin with code-conductor and
 // unsandboxed, so user- or model-written content must only ever reach the DOM as text: no raw-HTML
@@ -137,7 +137,7 @@ const unscannedPublic = (root) => {
 };
 
 test('frontend/public holds only file types the scan reads', () => {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = ROOT;
   const real = walk(path.join(root, 'frontend', 'public'));
   assert.ok(real.some((f) => f.endsWith('theme-init.js')), 'enumerated the real public/ directory');
   assert.deepEqual(unscannedPublic(root), []);

@@ -283,6 +283,35 @@ describe('live updates', () => {
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('a confirmed discard still lands when a concurrent reload supersedes it', async () => {
+    const s = await open({ [`PUT api/protocols/${ID}`]: refusal(409, 'REVISION_CONFLICT', 'protocol changed', { revision: 5 }) });
+    await user.type(nameInput(), ' mine');
+    await save();
+    await user.click(await screen.findByRole('button', { name: 'Reload' }));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const theirs = { protocol: protocol(undefined, { revision: 5, name: 'Theirs' }) };
+    let first = true;
+    s.set(`GET api/protocols/${ID}`, async () => { if (first) { first = false; await gate; } return theirs; });
+    await user.click(await screen.findByRole('button', { name: 'Discard and reload' }));
+    await emit({ type: 'protocol', id: ID });
+    await settle();
+    release();
+    await settle();
+    expect(nameInput().value).toBe('Theirs');
+    expect(screen.queryByText(/Saved by someone else/)).toBeNull();
+  });
+
+  it('disables "Overwrite with my version" once the protocol is deleted', async () => {
+    await open({ [`PUT api/protocols/${ID}`]: refusal(409, 'REVISION_CONFLICT', 'protocol changed', { revision: 5 }) });
+    await user.type(nameInput(), ' mine');
+    await save();
+    const overwrite = await screen.findByRole('button', { name: 'Overwrite with my version' });
+    expect((overwrite as HTMLButtonElement).disabled).toBe(false);
+    await emit({ type: 'protocol', id: ID, deleted: true });
+    expect((await screen.findByRole('button', { name: 'Overwrite with my version' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('leaving with unsaved edits asks first', async () => {
     await open();
     await user.type(nameInput(), ' x');

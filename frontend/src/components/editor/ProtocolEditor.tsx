@@ -117,7 +117,8 @@ export function ProtocolEditor({ id }: { id: string }) {
 
   async function discardAndReload() {
     setConfirm(null);
-    const fresh = await res.reload();
+    // A concurrent reload supersedes this one (and resolves undefined): ask once more so the discard lands.
+    const fresh = (await res.reload()) ?? (await res.reload());
     if (fresh) {
       take(fresh.protocol);
       setConflict(null);
@@ -165,7 +166,7 @@ export function ProtocolEditor({ id }: { id: string }) {
           <AlertDescription>
             <div className="flex gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setConfirm('reload')}>Reload</Button>
-              <Button type="button" variant="destructive" size="sm" disabled={saving} onClick={() => void save(conflict)}>Overwrite with my version</Button>
+              <Button type="button" variant="destructive" size="sm" disabled={saving || deleted} onClick={() => void save(conflict)}>Overwrite with my version</Button>
             </div>
           </AlertDescription>
         </Alert>
