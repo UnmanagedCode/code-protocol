@@ -7,7 +7,7 @@ import { send } from '@/lib/api';
 import { endpoints } from '@/lib/endpoints';
 
 /** Reopens a done step (or one accepted checklist item) with a required reason. */
-export function ReopenForm({ runId, stepId, itemId, onChanged }: { runId: string; stepId: string; itemId?: string; onChanged: () => Promise<void> }) {
+export function ReopenForm({ runId, stepId, itemId, onChanged }: { runId: string; stepId: string; itemId?: string; onChanged: () => Promise<unknown> }) {
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');

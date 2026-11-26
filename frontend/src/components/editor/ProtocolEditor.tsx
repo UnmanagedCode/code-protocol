@@ -7,7 +7,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { Field } from '@/components/Field';
 import { useLiveEvents } from '@/hooks/useLiveEvents';
 import { useResource } from '@/hooks/useResource';
-import { api, ApiError, send } from '@/lib/api';
+import { ApiError, send } from '@/lib/api';
 import { fromProtocol, newDraft, toBody, type Draft } from '@/lib/draft';
 import { endpoints } from '@/lib/endpoints';
 import { go, navigate, setLeaveGuard, type Route } from '@/lib/route';
@@ -24,8 +24,8 @@ const same = (a: Draft, b: Draft) => JSON.stringify(toBody(a)) === JSON.stringif
 
 /**
  * The definition editor. `draft` is the user's working copy; `baseline` is the server copy it was loaded
- * from (and its revision). A reload replaces the draft only when it is clean, or when the fetched copy is
- * exactly the revision this editor just wrote; "discard" is a separate, explicit read.
+ * from (and its revision). A reload replaces the draft only when it is clean. A save moves the baseline to
+ * the saved copy and keeps any edit made while it was in flight; "discard" is an explicit adoption.
  */
 export function ProtocolEditor({ id }: { id: string }) {
   const isNew = id === 'new';
@@ -40,8 +40,8 @@ export function ProtocolEditor({ id }: { id: string }) {
   const [deleted, setDeleted] = useState(false);
   const [confirm, setConfirm] = useState<'reload' | 'delete' | null>(null);
   const [leaveTo, setLeaveTo] = useState<Route | null>(null);
-  // The revision this editor's own save just produced (from the PUT response), until a fetch of it is adopted.
-  const wrote = useRef<number | null>(null);
+  // Bumped by every user edit: a save that finds it unchanged knows the draft is what it sent.
+  const generation = useRef(0);
 
   const dirty = baseline !== null && !same(draft, baseline.draft);
   const serverRevision = res.data?.protocol.revision;
@@ -52,13 +52,11 @@ export function ProtocolEditor({ id }: { id: string }) {
     setDraft(next);
   };
 
-  // Take the fetched copy: the first load, any reload while the draft is clean, or our own write.
+  // Take the fetched copy: the first load, or any reload while the draft is clean.
   useEffect(() => {
     const p = res.data?.protocol;
     if (!p) return;
-    const own = wrote.current !== null && p.revision === wrote.current;
-    if (wrote.current !== null && p.revision >= wrote.current) wrote.current = null;
-    if (baseline !== null && dirty && !own) return;
+    if (baseline !== null && dirty) return;
     take(p);
     // Only a new fetched copy triggers this; `dirty` and `baseline` are read as of that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,6 +83,7 @@ export function ProtocolEditor({ id }: { id: string }) {
   }, [draft, selectedId]);
 
   function update(next: Draft, selectId?: string) {
+    generation.current++;
     setDraft(next);
     if (selectId !== undefined) setSelectedId(selectId);
     setErrors(NO_ERRORS);
@@ -101,11 +100,13 @@ export function ProtocolEditor({ id }: { id: string }) {
         navigate({ view: 'protocol', id: r.protocol.id });
         return;
       }
+      const sentAt = generation.current;
       const r = await send<{ protocol: Protocol }>('PUT', endpoints.protocol(id), { revision: revision ?? baseline!.revision, ...toBody(draft) });
-      wrote.current = r.protocol.revision;
+      // The saved copy is the new baseline. Edits made while the request was in flight stay in the draft.
+      if (generation.current === sentAt) take(r.protocol);
+      else setBaseline({ draft: fromProtocol(r.protocol), revision: r.protocol.revision });
       await res.reload();
     } catch (e) {
-      wrote.current = null;
       if (e instanceof ApiError && e.code === 'REVISION_CONFLICT') setConflict((e.details as { revision: number }).revision);
       else if (e instanceof ApiError && e.code === 'DEFINITION_INVALID') { setErrors(groupErrors(parseErrors(e.details))); setError(null); }
       else setError(e);
@@ -116,13 +117,10 @@ export function ProtocolEditor({ id }: { id: string }) {
 
   async function discardAndReload() {
     setConfirm(null);
-    setConflict(null);
-    try {
-      const r = await api<{ protocol: Protocol }>(endpoints.protocol(id));
-      take(r.protocol);
-      void res.reload();
-    } catch (e) {
-      setError(e);
+    const fresh = await res.reload();
+    if (fresh) {
+      take(fresh.protocol);
+      setConflict(null);
     }
   }
 
@@ -154,7 +152,7 @@ export function ProtocolEditor({ id }: { id: string }) {
         <Field label="Description" htmlFor="protocol-description" className="min-w-56 flex-[2]">
           <Input id="protocol-description" value={draft.description} onChange={(e) => update({ ...draft, description: e.target.value })} />
         </Field>
-        {baseline!.revision !== null && <span className="pb-2 text-sm text-muted-foreground">rev {baseline!.revision}</span>}
+        {baseline!.revision !== null && <span className="shrink-0 pb-2 text-sm whitespace-nowrap text-muted-foreground">rev {baseline!.revision}</span>}
         <Button type="button" disabled={saving || deleted || (!isNew && !dirty)} onClick={() => void save()}>Save</Button>
         {!isNew && <Button type="button" variant="outline" disabled={deleted} onClick={() => setConfirm('delete')}>Delete</Button>}
       </div>

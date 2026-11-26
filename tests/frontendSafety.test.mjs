@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { listFiles, listUiCode, read, blankComments, openingTags, hasSpread } from './_sourceScan.mjs';
+import { listFiles, listUiCode, read, blankComments, openingTags, hasSpread, UI_CODE_EXTS } from './_sourceScan.mjs';
 
 // DOM-safety guards over the UI's product source. A plugin page is same-origin with code-conductor and
 // unsandboxed, so user- or model-written content must only ever reach the DOM as text: no raw-HTML
@@ -123,9 +123,32 @@ const MIN_FEATURE_JSX_TAGS = 150;
 test('the scan reads the UI source', () => {
   const files = uiFiles(undefined);
   assert.ok(files.length >= MIN_FILES, `scanned only ${files.length} files`);
-  assert.ok(uiFiles(undefined).every((f) => !f.startsWith('frontend/public/') || /\.(js|mjs|cjs|ts|html|css)$/.test(f)));
   for (const f of ['frontend/src/App.tsx', 'frontend/src/lib/api.ts', 'frontend/src/lib/sse.ts', 'frontend/public/theme-init.js', 'frontend/index.html']) assert.ok(files.includes(f), f);
   assert.ok(!files.some(isTestFile), 'test files are not product code');
+});
+
+// Vite copies everything under frontend/public to the served dist root, so every file there must be of a type the scan reads.
+const SCANNED_PUBLIC = [...UI_CODE_EXTS, '.html', '.css'];
+const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
+/** The files under `<root>/frontend/public` whose extension the scan does not read. */
+const unscannedPublic = (root) => {
+  const dir = path.join(root, 'frontend', 'public');
+  return fs.existsSync(dir) ? walk(dir).filter((f) => !SCANNED_PUBLIC.includes(path.extname(f))).map((f) => path.relative(root, f)) : [];
+};
+
+test('frontend/public holds only file types the scan reads', () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const real = walk(path.join(root, 'frontend', 'public'));
+  assert.ok(real.some((f) => f.endsWith('theme-init.js')), 'enumerated the real public/ directory');
+  assert.deepEqual(unscannedPublic(root), []);
+  const fake = fs.mkdtempSync(path.join(os.tmpdir(), 'code-protocol-public-'));
+  try {
+    fs.mkdirSync(path.join(fake, 'frontend', 'public', 'sub'), { recursive: true });
+    for (const f of ['a.js', 'b.mts', 'c.tsx', 'd.html', 'e.css', 'sub/logo.svg', 'f.webmanifest']) fs.writeFileSync(path.join(fake, 'frontend', 'public', f), '');
+    assert.deepEqual(unscannedPublic(fake).sort(), ['frontend/public/f.webmanifest', 'frontend/public/sub/logo.svg']);
+  } finally {
+    fs.rmSync(fake, { recursive: true, force: true });
+  }
 });
 
 test('the real UI source breaks no DOM-safety rule', () => {

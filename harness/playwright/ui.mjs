@@ -56,12 +56,14 @@ export async function guard(page) {
 }
 
 /**
- * Fails when text in a badge, alert or status line has less than `min`:1 contrast against its effective
- * background (every ancestor's background composited, so the tinted pills are measured as drawn).
+ * Fails when a colour has less than `min`:1 contrast against its effective background (every ancestor's
+ * background composited, the element's own included, so tinted pills are measured as drawn).
+ * Text mode (default): the text of badges, alerts and status lines, at least 4.5:1.
+ * Border mode (`{ selector, prop: 'borderTopColor', min: 3 }`): the border of the matching elements.
  */
-export async function assertContrast(page, label, min = 4.5) {
+export async function assertContrast(page, label, { selector, prop = 'color', min = 4.5 } = {}) {
   await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
-  const low = await page.evaluate((limit) => {
+  const low = await page.evaluate(({ sel, colourProp, limit }) => {
     const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     const paint = (css) => {
       ctx.fillStyle = '#010203';
@@ -72,9 +74,10 @@ export async function assertContrast(page, label, min = 4.5) {
     const pixel = () => [...ctx.getImageData(0, 0, 1, 1).data];
     const lum = ([r, g, b]) => { const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
     const out = [];
-    const els = document.querySelectorAll('[data-slot=badge], [data-slot=alert], [data-slot=alert] *, [role=status]');
+    const els = document.querySelectorAll(sel ?? '[data-slot=badge], [data-slot=alert], [data-slot=alert] *, [role=status]');
+    if (sel && els.length === 0) return [`no element matches ${sel}`];
     for (const el of els) {
-      if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+      if (!sel && ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
       const chain = [];
       for (let e = el; e; e = e.parentElement) chain.unshift(e);
       ctx.clearRect(0, 0, 1, 1);
@@ -82,13 +85,13 @@ export async function assertContrast(page, label, min = 4.5) {
       for (const e of chain) paint(getComputedStyle(e).backgroundColor);
       const bg = pixel();
       paint(`rgb(${bg[0]} ${bg[1]} ${bg[2]})`);
-      paint(getComputedStyle(el).color);
+      paint(getComputedStyle(el)[colourProp]);
       const fg = pixel();
       const [a, b] = [lum(fg), lum(bg)];
       const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
       if (ratio < limit) out.push(`${ratio.toFixed(2)}:1 "${el.textContent.trim().slice(0, 30)}"`);
     }
     return out;
-  }, min);
+  }, { sel: selector, colourProp: prop, limit: min });
   if (low.length > 0) throw new Error(`${label}: low contrast: ${low.join('; ')}`);
 }

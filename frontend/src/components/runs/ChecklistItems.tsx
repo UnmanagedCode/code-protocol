@@ -3,7 +3,7 @@ import type { StepView } from '@/lib/types';
 import { LastClearedView, SubmissionView } from './SubmissionView';
 import { ReopenForm } from './ReopenForm';
 
-export function ChecklistItems({ runId, step, onChanged }: { runId: string; step: StepView; onChanged: () => Promise<void> }) {
+export function ChecklistItems({ runId, step, onChanged }: { runId: string; step: StepView; onChanged: () => Promise<unknown> }) {
   return (
     <section aria-label="Checklist items" className="grid gap-2">
       <h4 className="text-sm font-semibold">Items</h4>

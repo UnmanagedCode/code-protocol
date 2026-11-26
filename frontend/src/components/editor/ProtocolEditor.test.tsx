@@ -251,6 +251,38 @@ describe('live updates', () => {
     expect(nameInput().value).toBe('Release mine more');
   });
 
+  it('after a save whose reload fails, a later fetch of the SAVED revision does not replace newer edits', async () => {
+    const s = await open({ [`PUT api/protocols/${ID}`]: { protocol: protocol(undefined, { revision: 4, name: 'Release mine' }) } });
+    await user.type(nameInput(), ' mine');
+    s.set(`GET api/protocols/${ID}`, refusal(500, 'INTERNAL', 'boom'));
+    await save();
+    expect(await screen.findByText('boom (INTERNAL)')).toBeTruthy();
+    expect(screen.getByText('rev 4')).toBeTruthy();
+    await user.type(nameInput(), ' more');
+    s.set(`GET api/protocols/${ID}`, { protocol: protocol(undefined, { revision: 4, name: 'Release mine' }) });
+    await emit({ type: 'protocol', id: ID });
+    await settle();
+    expect(nameInput().value).toBe('Release mine more');
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps text typed while a save is in flight, even though the reload returns the saved revision', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const saved = protocol(undefined, { revision: 4, name: 'Release mine' });
+    const s = await open({ [`PUT api/protocols/${ID}`]: async () => { await gate; return { protocol: saved }; } });
+    await user.type(nameInput(), ' mine');
+    s.set(`GET api/protocols/${ID}`, { protocol: saved });
+    await save();
+    await user.type(nameInput(), ' typed meanwhile');
+    release();
+    await settle();
+    expect(s.to(`PUT api/protocols/${ID}`)).toHaveLength(1);
+    expect(nameInput().value).toBe('Release mine typed meanwhile');
+    expect(screen.getByText('rev 4')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('leaving with unsaved edits asks first', async () => {
     await open();
     await user.type(nameInput(), ' x');

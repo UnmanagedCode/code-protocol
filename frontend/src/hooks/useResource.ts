@@ -6,7 +6,8 @@ export interface Resource<T> {
   data?: T;
   error?: ApiError;
   loading: boolean;
-  reload: () => Promise<void>;
+  /** Resolves with the data this request loaded; undefined when it failed or a later request superseded it. */
+  reload: () => Promise<T | undefined>;
 }
 
 /**
@@ -18,14 +19,17 @@ export function useResource<T>(path: string | null): Resource<T> {
   const [state, setState] = useState<{ data?: T; error?: ApiError; loading: boolean }>({ loading: path !== null });
   const seq = useRef(0);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (): Promise<T | undefined> => {
     const n = ++seq.current;
-    if (path === null) { setState({ loading: false }); return; }
+    if (path === null) { setState({ loading: false }); return undefined; }
     try {
       const data = await api<T>(path);
-      if (n === seq.current) setState({ data, loading: false });
+      if (n !== seq.current) return undefined;
+      setState({ data, loading: false });
+      return data;
     } catch (e) {
       if (n === seq.current) setState((s) => ({ data: s.data, error: e instanceof ApiError ? e : new ApiError(0, String(e)), loading: false }));
+      return undefined;
     }
   }, [path]);
 

@@ -10,7 +10,7 @@ import { blankRow, toArtifactInput, type ArtifactRow } from '@/lib/artifactsInpu
 import { endpoints } from '@/lib/endpoints';
 
 /** A human step's sign-off: proof (required) and optional file or content artifacts. */
-export function SignoffForm({ runId, stepId, artifactsRequired, onChanged }: { runId: string; stepId: string; artifactsRequired: boolean; onChanged: () => Promise<void> }) {
+export function SignoffForm({ runId, stepId, artifactsRequired, onChanged }: { runId: string; stepId: string; artifactsRequired: boolean; onChanged: () => Promise<unknown> }) {
   const uid = useId();
   const [proof, setProof] = useState('');
   const [rows, setRows] = useState<ArtifactRow[]>([]);

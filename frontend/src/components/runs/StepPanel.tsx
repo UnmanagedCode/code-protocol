@@ -17,7 +17,7 @@ import { LastClearedView, SubmissionView } from './SubmissionView';
 import { TrailList } from './TrailList';
 
 /** Everything about one step of a run, and the actions a human has on it. */
-export function StepPanel({ run, stepId, onChanged }: { run: RunView; stepId: string; onChanged: () => Promise<void> }) {
+export function StepPanel({ run, stepId, onChanged }: { run: RunView; stepId: string; onChanged: () => Promise<unknown> }) {
   // The check being awaited: the startedAt of the result it replaces (null: none yet); undefined: not waiting.
   const [awaiting, setAwaiting] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState<unknown>(null);

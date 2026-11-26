@@ -17,7 +17,7 @@ export function RunStepCard({ step, waitingOn, selected, onSelect }: { step: Ste
       className={cn(
         'grid w-full min-w-0 gap-1 rounded-md border bg-background p-2 text-left text-sm hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none',
         selected && 'border-primary bg-accent',
-        step.locked && 'border-dashed text-muted-foreground',
+        step.locked && 'border-dashed border-muted-foreground/80 text-muted-foreground',
       )}
     >
       <span className="font-medium break-words">{step.title}</span>

@@ -9,7 +9,7 @@ import { conductorLabel } from '@/lib/format';
 import type { Conductor, RunBrief } from '@/lib/types';
 
 /** Shows the run tree's conductor and assigns another live `.conduct` session, or none. */
-export function AssignConductor({ run, onChanged }: { run: RunBrief; onChanged: () => Promise<void> }) {
+export function AssignConductor({ run, onChanged }: { run: RunBrief; onChanged: () => Promise<unknown> }) {
   const uid = useId();
   const list = useResource<{ conductors: Conductor[] }>(endpoints.conductors);
   const [error, setError] = useState<unknown>(null);

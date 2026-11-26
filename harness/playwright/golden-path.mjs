@@ -293,10 +293,12 @@ async function main() {
     await panel.getByRole('region', { name: 'Trail' }).getByText('reopened', { exact: true }).first().waitFor();
     await shot(page, '09-reopened');
     await assertContrast(page, 'run with in-progress/done/locked (light)');
+    await assertContrast(page, 'locked card borders (light)', { selector: '[data-locked=true]', prop: 'borderTopColor', min: 3 });
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
     await shot(page, '09-reopened-dark');
     await assertContrast(page, 'run with in-progress/done/locked (dark)');
+    await assertContrast(page, 'locked card borders (dark)', { selector: '[data-locked=true]', prop: 'borderTopColor', min: 3 });
     await page.emulateMedia({ colorScheme: 'light' });
     await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
     await g.assertClean('reopen');
@@ -367,7 +369,7 @@ async function main() {
     await shot(page, '15-long-run-list');
 
     // 12. Narrow viewports: the panel stacks under the board and nothing overflows
-    for (const width of [500, 400]) {
+    for (const width of [500, 400, 360]) {
       await page.setViewportSize({ width, height: 800 });
       await page.goto(`${srv.url}/?view=run&id=${runId}&step=design`);
       await page.getByRole('region', { name: 'Trail' }).waitFor();
@@ -380,6 +382,17 @@ async function main() {
       await assertPanelPlacement(page, `editor at ${width}`);
       await shot(page, `16-narrow-editor-${width}`);
     }
+    // The phase chips' "done/total" counts must not collapse or break, even beside a 120-char phase title.
+    await page.goto(`${srv.url}/?view=run&id=${longRun.id}`);
+    await page.getByRole('list', { name: 'Phase progress' }).waitFor();
+    const counts = await page.locator('[data-progress-count]').evaluateAll((els) => els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return { text: e.textContent, w: r.width, h: r.height, lines: e.getClientRects().length, line: parseFloat(getComputedStyle(e).lineHeight) || 16 };
+    }));
+    assert.ok(counts.length >= 2, 'the phase chips render');
+    for (const c of counts) assert.ok(c.lines === 1 && c.h <= c.line * 1.5 && c.w >= 18, `the count "${c.text}" stays on one line at 360 px (${JSON.stringify(c)})`);
+    await assertNoOverflow(page, 'long phase chips at 360');
+    await shot(page, '16-narrow-phase-chips-360');
     await page.setViewportSize(DESKTOP);
     await g.assertClean('narrow');
 
