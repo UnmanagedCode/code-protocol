@@ -1,0 +1,240 @@
+# Protocol — interface contracts
+
+The behaviour behind these contracts is in [features.md](features.md). Every numeric limit named here is a constant in `src/limits.js`.
+
+## Identity
+
+| Surface | Actor |
+|---|---|
+| MCP, `caller.sessionId` null or absent | anonymous: may only call read tools; every mutating tool refuses with `CALLER_ANONYMOUS` |
+| MCP, `caller.project === ".conduct"` | conductor `{kind:"conductor", sessionId}` |
+| MCP, any other session | worker `{kind:"worker", sessionId}` |
+| Every HTTP route | human `{kind:"human", sessionId:null}` |
+| Plugin-derived transitions (quorum met, child run done, command pass, quorum failure) | `{kind:"plugin", sessionId:null}` |
+
+- The rule lives in `actorFromCaller` in `src/identity.js`. The backend enforces every sign-off rule on the actor. Tool `audience` only steers which tools a session is offered.
+- **Identity is advisory.** cc's `/mcp` has no auth, so any local process can claim any `caller`.
+- **The HTTP API acts as the human, unauthenticated.** Anything that can reach it through cc's proxy (`$CONDUCTOR_URL/plugins/code-protocol/api/…`) can perform a human sign-off, a reopen, or an assignment.
+
+## MCP tools
+
+Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the envelope is `{tool, arguments, caller, format}`. Tool names are namespaced `code-protocol__<name>` by cc.
+
+| Tool | Audience | Arguments | json result (`structured`) |
+|---|---|---|---|
+| `list_protocols` | all | — | `{protocols:[ProtocolSummary]}` |
+| `describe_protocol` | all | `protocolId` | `{protocol: Protocol}` |
+| `start_run` | conductor | `protocolId`, `title?`, `project?`, `worktree?` | `{run: RunView}` |
+| `list_runs` | all | `status?` `active`\|`done`\|`all` (default `active`) | `{runs:[RunBrief]}` |
+| `get_run` | all | `runId`, `stepId?` | `{run: RunView}`; with `stepId`: `{run: RunBrief, step: StepDetail}` |
+| `claim_run` | conductor | `runId`, `force?` | `{run: RunView}` |
+| `start_step` | all | `runId`, `stepId` | `{run: RunBrief, step: StepView}` |
+| `submit_proof` | all | `runId`, `stepId`, `itemId?`, `proof`, `artifacts?`, `accept?` | `{run: RunBrief, step: StepView}` |
+| `review_proof` | conductor | `runId`, `stepId`, `itemId?`, `verdict` `accept`\|`reject`, `reason?` | `{run: RunBrief, step: StepView}` |
+| `attest` | worker | `runId`, `stepId`, `verdict` `approve`\|`object`, `note?` | `{run: RunBrief, step: StepView}` |
+| `run_check` | all | `runId`, `stepId` | `{run: RunBrief, step: StepView}` (`step.check`) |
+| `reopen_step` | conductor | `runId`, `stepId`, `itemId?`, `reason` | `{run: RunBrief, step: StepView}` |
+
+- The tool descriptions, input schemas and output schemas live in `conductor.plugin.json`. Every tool is typed, so it is available in json format.
+- **text format** (the default) answers `{text}`:
+  - list tools: one line per row;
+  - `get_run`: a header, then `## <phase> [status]` and one `[status] <stepId> — <title> (<type>)` line per step, with hints. Proof previews are cut to `TEXT_PROOF_PREVIEW_CHARS`;
+  - `get_run` with `stepId`: the full trail, proof printed in full;
+  - step mutations: `step <id>: <status> · run <status> (<done>/<total> steps)`.
+- **Errors:**
+  - A missing `tool` or a bad `format` → HTTP 400 `{error}`.
+  - An unknown tool → 200 `{error, code:"TOOL_UNKNOWN"}`.
+  - A refusal → 200 `{error, code, details?}`.
+  - An unexpected failure → 200 `{error, code:"INTERNAL"}`.
+
+### Refusal order per operation
+
+Every run/step operation checks arguments first (`INVALID_ARGUMENT`), then refuses in this order:
+
+| Operation | Order |
+|---|---|
+| `start_run` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `PROTOCOL_UNKNOWN`, `INVALID_ARGUMENT` (title/project/worktree) |
+| `claim_run` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `RUN_UNKNOWN`, `ASSIGNED_ELSEWHERE` (details `{conductorSessionId}`) |
+| `start_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `PHASE_LOCKED`, `INVALID_TRANSITION` |
+| `submit_proof` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `WRONG_STEP_TYPE` (command), `DERIVED_STEP` (subprotocol), `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `PHASE_LOCKED` (from open), `INVALID_TRANSITION`, `CHECKLIST_INCOMPLETE` (details `{pending}`), `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`; with `accept:true`: `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (details `{pending}`); then `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
+| `review_proof` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE`/`ITEM_UNKNOWN` (itemId), `NO_PENDING_PROOF`; reject: `INVALID_ARGUMENT` (no reason); accept: `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (item acceptance is not gated) |
+| `attest` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_WORKER`, `WRONG_STEP_TYPE`, `NO_PENDING_PROOF`, `SUBMITTER_CANNOT_ATTEST`, `ALREADY_ATTESTED` |
+| `run_check` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `CHECK_RUNNING`, `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `TARGET_MISSING` |
+| `reopen_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `NOT_ASSIGNED_CONDUCTOR` (MCP only), `DERIVED_STEP`, `WRONG_STEP_TYPE`/`ITEM_UNKNOWN`, `INVALID_TRANSITION` (details `{status}`), `INVALID_ARGUMENT` (no reason) |
+| human sign-off (HTTP) | `INVALID_ARGUMENT` (no proof), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`, `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
+
+`INVALID_TRANSITION` carries `details.status` (and `itemId` for an item).
+
+## Views
+
+Built in `src/views.js` and shared by MCP and HTTP.
+
+- `ProtocolSummary = {id, name, description, phases, steps, revision, updatedAt}`. `phases` and `steps` are counts.
+- `RunBrief`:
+  - fields: `{id, title, protocolId, protocolName, status, conductorSessionId, project, worktree, parent, progress:{steps, stepsDone, phases, phasesComplete}, createdAt, completedAt}`;
+  - `status` is `active`|`done`;
+  - `conductorSessionId` is the run tree root's assignment;
+  - `parent` is `{runId, stepId}` or null.
+- `RunView = RunBrief + {phases:[{id, title, status: locked|active|complete, steps:[StepView]}]}`.
+- `StepView`:
+  - fields: `{id, title, type, dod, status, locked, dependsOn, depsDone, artifactsRequired, submission, signoff}`, plus type-specific fields;
+  - checklist: `items:[{id, text, status: open|proof-submitted|accepted, submission}]`;
+  - quorum: `quorum:{required, of, approvals, objections}`, `attestations:[{actor, verdict, note, at}]`;
+  - command: `check` (CheckResult or null);
+  - subprotocol: `childRunId`.
+- `StepDetail = StepView + {trail}`.
+- `status`: `locked` (derived), `open`, `in-progress`, `proof-submitted` or `done`.
+- `Submission = {proof, artifacts:[ArtifactRecord], submittedBy: Actor, submittedAt, acceptedBy?, acceptedAt?}`. A command pass adds `check`.
+- `ArtifactRecord`:
+  - `{kind:"file", project, worktree, path, lines:{start,end}|null, snapshot:{text, truncated, capturedAt}|null}`;
+  - `{kind:"content", label, text}`.
+- `CheckResult`:
+  - fields: `{status: running|passed|failed, command, target:{project, worktree}, startedAt, startedBy, finishedAt, exitCode, code, error, durationMs, stdoutTail, stderrTail, stdoutBytes, stderrBytes, truncated:{stdout, stderr}}`;
+  - `code` is null, `EXEC_TIMEOUT`, `EXEC_OUTPUT_TOO_LARGE`, `INTERRUPTED`, `CONDUCTOR_UNAVAILABLE`, or any other cc refusal code (for example `PROJECT_UNKNOWN`).
+- `TrailEntry = {at, actor, event, itemId?, …}`. The events:
+
+| Event | Payload |
+|---|---|
+| `started` | — |
+| `submitted`, `accepted`, `signed-off`, `done` | `submission` |
+| `rejected` | `reason`, `submission` |
+| `attested` | `verdict`, `note` |
+| `quorum-failed` | `reason`, `submission`, `attestations` |
+| `check-started` | `command`, `target` |
+| `check-finished` | `check` |
+| `reopened` | `reason`, `cascadeFrom?`, `signoff` (or `submission` for an item) |
+| `child-run-started` | `childRunId` |
+| `notify-failed` | `text`, `attempts`, `lastError` |
+
+## HTTP API
+
+- JSON in and out under `/api`. The body limit is 1 MB.
+- Success: 200; 201 on create, 202 on check start, 204 on delete.
+- Refusal: `{error, code, details?}` with the status from the table below.
+- A malformed JSON body → 400 `INVALID_ARGUMENT`. An unknown `/api` route → 404 `NOT_FOUND`.
+
+| Method & path | Body / query | Returns |
+|---|---|---|
+| `GET /api/health` | — | `{ok:true}` |
+| `POST /api/mcp` | cc forward envelope | MCP reply |
+| `GET /api/protocols` | — | `{protocols:[ProtocolSummary]}` |
+| `POST /api/protocols` | `{name, description?, phases}` | 201 `{protocol}` (revision 1) |
+| `GET /api/protocols/:id` | — | `{protocol}` |
+| `PUT /api/protocols/:id` | `{revision, name, description?, phases}` | `{protocol}` with revision+1; `REVISION_CONFLICT` (details `{revision}`) when `revision` ≠ stored |
+| `DELETE /api/protocols/:id` | — | 204; `PROTOCOL_IN_USE` (details `{usedBy:[protocolId]}`) when another protocol's subprotocol step names it. Runs are unaffected. |
+| `GET /api/runs` | `?status=active\|done\|all` (default `active`) | `{runs:[RunBrief]}` |
+| `POST /api/runs` | `{protocolId, title?, project?, worktree?, conductorSessionId?}` | 201 `{run: RunView}` |
+| `GET /api/runs/:id` | — | `{run: RunView with every step's trail + definition}` |
+| `PATCH /api/runs/:id` | any of `{title, project, worktree, conductorSessionId}`; `project`, `worktree`, `conductorSessionId` may be null | `{run: RunBrief}`. `conductorSessionId` applies to the run tree's root. |
+| `DELETE /api/runs/:id` | — | 204. Deletes the run, its descendants and their queued messages. `CHILD_RUN` for a child run. |
+| `POST /api/runs/:id/steps/:stepId/signoff` | `{proof, artifacts?}` | `{run: RunBrief, step: StepView}`. Human steps only. Queues the conductor message. |
+| `POST /api/runs/:id/steps/:stepId/reopen` | `{reason, itemId?}` | `{run, step}` |
+| `POST /api/runs/:id/steps/:stepId/check` | — | 202 `{run, step}` with `step.check.status:"running"`. The result arrives via SSE and the conductor message. |
+| `GET /api/conductors` | — | `{conductors:[{sessionId, displayLabel, status}]}`: live `.conduct` sessions from cc. `CONDUCTOR_UNAVAILABLE` when cc is unreachable. |
+| `GET /api/events` | — | SSE stream (below) |
+
+### SSE events
+
+`GET /api/events` is `text/event-stream`:
+
+- It opens with `: connected` and sends a `: keepalive` comment every 25 s.
+- After every committed change it sends `data: {"type":"protocol"|"run","id":"…"}`, adding `"deleted":true` when the record was deleted.
+- Read the changed record through the routes above.
+
+### Refusal codes → HTTP status
+
+`HTTP_STATUS` in `src/errors.js`:
+
+| Status | Codes |
+|---|---|
+| 400 | `INVALID_ARGUMENT`, `DEFINITION_INVALID`, `ARTIFACT_INVALID`, `ARTIFACTS_REQUIRED` |
+| 403 | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `NOT_ASSIGNED_CONDUCTOR`, `NOT_WORKER`, `HUMAN_ONLY`, `SUBMITTER_CANNOT_ATTEST` |
+| 404 | `PROTOCOL_UNKNOWN`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `ITEM_UNKNOWN` |
+| 409 | `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `INVALID_TRANSITION`, `NO_PENDING_PROOF`, `ALREADY_ATTESTED`, `CHECKLIST_INCOMPLETE`, `CHECK_RUNNING`, `WRONG_STEP_TYPE`, `DERIVED_STEP`, `ASSIGNED_ELSEWHERE`, `REVISION_CONFLICT`, `PROTOCOL_IN_USE`, `CHILD_RUN`, `TARGET_MISSING` |
+| 422 | `ARTIFACT_UNREADABLE` (details `{index, path, code?}`) |
+| 502 | `CONDUCTOR_UNAVAILABLE` |
+| 500 | `INTERNAL` |
+
+## Protocol definition schema
+
+```js
+{ name, description?, phases: [
+  { id, title, description?, steps: [
+    { id, title, dod?, type, dependsOn?: [stepId], artifactsRequired?: boolean,
+      items?:    [{ id, text }],                                  // checklist (required there)
+      command?:  { shell, project?, worktree?, timeoutMs? },      // command (required there)
+      quorum?:   { required, of },                                // quorum (required there)
+      protocolId?: "p-…" } ] } ] }                                // subprotocol (required there)
+```
+
+- `type` is one of `freeform`, `checklist`, `human`, `command`, `quorum`, `subprotocol` (`STEP_TYPES` in `src/validate.js`).
+- Phase, step and item ids match `SLUG_RE` in `src/ids.js`.
+- Phase ids are unique in the protocol. Step ids are unique across the whole protocol. Item ids are unique within their step.
+- A type-specific field is required for its type and refused on any other (`TYPE_FIELD_MISMATCH`). `artifactsRequired: true` is allowed only on freeform, checklist, quorum and human steps.
+- The stored form fills defaults:
+  - `description` and `dod` default to `""`;
+  - `dependsOn` defaults to `[]` (deduplicated);
+  - `artifactsRequired` defaults to `false`;
+  - `command` is normalized to `{shell, project|null, worktree|null, timeoutMs|null}`, where a null timeout means `COMMAND_DEFAULT_TIMEOUT_MS`.
+- Protocol records add `{id, revision, createdAt, updatedAt}`. `PUT` ignores any top-level field except `revision`, `name`, `description` and `phases`.
+- Limits:
+  - phases: 1..`PHASES_MAX`;
+  - steps per phase: 1..`STEPS_PER_PHASE_MAX`;
+  - checklist items: 1..`ITEMS_MAX`;
+  - quorum: 1 ≤ `required` ≤ `of` ≤ `QUORUM_MAX`;
+  - titles and names: ≤ `TITLE_MAX_CHARS`;
+  - `dod` and descriptions: ≤ `TEXT_MAX_CHARS`;
+  - `shell`: non-empty, ≤ `COMMAND_SHELL_MAX_CHARS`, no NUL;
+  - `timeoutMs`: `COMMAND_MIN_TIMEOUT_MS`..`COMMAND_MAX_TIMEOUT_MS`.
+
+A failed validation → `DEFINITION_INVALID` with `details.errors:[{path, code, message}]`, where `code` is one of:
+
+| Code | Meaning |
+|---|---|
+| `FIELD_INVALID` | missing, mistyped, out-of-range or unknown field |
+| `DUPLICATE_ID` | phase, step or item id reused |
+| `DEPENDENCY_UNKNOWN` | `dependsOn` names no step |
+| `DEPENDENCY_SELF` | a step depends on itself |
+| `DEPENDENCY_CROSS_PHASE` | `dependsOn` names a step in another phase |
+| `DEPENDENCY_CYCLE` | the message names the cycle (`a -> b -> a`) |
+| `SUBPROTOCOL_UNKNOWN` | `protocolId` names no protocol |
+| `SUBPROTOCOL_CYCLE` | the protocol reaches itself through sub-protocol steps, self-reference included |
+| `TYPE_FIELD_MISMATCH` | a type-specific field (or `artifactsRequired`) on the wrong type |
+
+## Artifact input
+
+`artifacts` is an array of at most `ARTIFACTS_MAX` elements. Each element is one of:
+
+- `{path, lines?, project?, worktree?}`:
+  - `path` is relative to the project or worktree: no leading `/`, no `\`, no NUL, no `..` segment, ≤ `PATH_MAX_CHARS`;
+  - `lines` is `"N"` or `"A-B"` with 1 ≤ A ≤ B and at most `SNAPSHOT_MAX_LINES` lines.
+- `{content, label?}`: `content` is non-empty and ≤ `CONTENT_ARTIFACT_MAX_CHARS`.
+
+Anything else → `ARTIFACT_INVALID` (details `{index, message}`).
+
+Verification runs through cc exec. The argv form has a `ARTIFACT_EXEC_TIMEOUT_MS` timeout.
+
+| Artifact | Command | Refused with `ARTIFACT_UNREADABLE` when |
+|---|---|---|
+| with `lines` | `sed -n A,Bp ./<path>` | non-zero exit or empty output |
+| without `lines` | `test -f ./<path>` | non-zero exit |
+
+A line snapshot is clipped to `SNAPSHOT_MAX_BYTES` (`truncated:true`).
+
+## cc routes used
+
+| Route | Env var | Use |
+|---|---|---|
+| `POST $CONDUCTOR_URL/api/exec` | `CONDUCTOR_URL` | Command checks (`shell`, `timeoutMs`, `maxOutputBytes: COMMAND_MAX_OUTPUT_BYTES`; fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`) and artifact reads (`argv`) |
+| `POST $CONDUCTOR_MCP_URL/tools/send_prompt` | `CONDUCTOR_MCP_URL` | Conductor messages `{sessionId, text}`. Delivered = HTTP 200 with no `ok:false`, `code` or `error`. |
+| `GET $CONDUCTOR_URL/api/instances` | `CONDUCTOR_URL` | `/api/conductors`: rows with `project === ".conduct"` whose `status` is not `exited` or `crashed` |
+
+Short cc calls time out after `CC_TIMEOUT_MS`. An unreachable cc is `CONDUCTOR_UNAVAILABLE`.
+
+## Environment read
+
+| Var | Use |
+|---|---|
+| `CONDUCTOR_PLUGIN_DATA_DIR` | data dir (required: the backend refuses to start without it) |
+| `PORT` | listen port (default 7140; host `127.0.0.1`) |
+| `CONDUCTOR_URL`, `CONDUCTOR_MCP_URL` | cc base URLs, read at call time |

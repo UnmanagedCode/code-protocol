@@ -1,0 +1,133 @@
+# Architecture
+
+The contracts are in [protocol.md](protocol.md) and the behaviour in [features.md](features.md).
+
+## Module map
+
+| Module | Responsibility |
+|---|---|
+| `server.js` | Wiring only. Reads env (`dataDirFromEnv`), builds the cc client and app (`buildApp`), creates the HTTP server (`createServer`: CSP and nosniff on every response, `/api` first, then static `ui/`, then a terminal 404), listens with EADDRINUSE retry, and starts the notifier. It auto-starts only when run directly. |
+| `src/wire.js` | `buildApp({dataDir, cc, now, schedule, checkWaitMs})` builds and loads the store, then builds the notifier and the engine, which share one change `EventEmitter`. Used by `server.js` and the tests. |
+| `src/limits.js` | Every numeric limit and constant. |
+| `src/errors.js` | `CodedError(code, message, details?)` and `HTTP_STATUS`. |
+| `src/ids.js` | `newProtocolId` / `newRunId` / `newMessageId`, `PROTOCOL_ID_RE`, `RUN_ID_RE`, `SLUG_RE`. |
+| `src/mutex.js` | `withLock(key, fn)`: a per-key promise chain. |
+| `src/store.js` | The file store: in-memory maps loaded at start, plus atomic single-file writes. |
+| `src/validate.js` | `validateProtocol`: shape, ids, dependencies, cycles, sub-protocol references and cycles. |
+| `src/identity.js` | `actorFromCaller`, `HUMAN`, `PLUGIN`, `requireSession`, `requireConductor`, `isAssigned`. |
+| `src/gating.js` | Pure rules over a run: `phaseLocked`, `depsDone`, `phaseStatus`, `runDone`, `viewStatus`, `dependentsClosure`, `progress`, `quorumTally`. |
+| `src/engine.js` | Every operation, the transaction, `settle`, the reopen cascade and the command-check lifecycle. Emits `change` events. |
+| `src/artifacts.js` | Artifact parsing, target resolution, and verification plus line snapshots through cc exec. |
+| `src/runner.js` | Command target resolution and `executeCheck`, which maps a cc exec response to a CheckResult and never throws. |
+| `src/cc.js` | cc client: `exec`, `sendPrompt` (never throws), `instances`. |
+| `src/notifier.js` | Persisted outbox and delivery to the run tree's assigned conductor. |
+| `src/views.js` | JSON views and text renderers, shared by MCP and HTTP. |
+| `src/mcp.js` | `createMcp(engine)`: the tool dispatch map → engine, format handling and refusal mapping. |
+| `src/routes.js` | `buildRoutes({engine, cc})`: the HTTP API, `POST /api/mcp` and SSE. |
+
+Dependency direction: `routes`/`mcp` → `views` + `engine` → `gating`, `validate`, `artifacts`, `runner`, `notifier`, `store` → `cc`, `mutex`. The engine never imports the HTTP or MCP layers.
+
+## On-disk layout
+
+Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with mode `0700` and files with `0600`.
+
+```
+<data dir>/
+  protocols/<p-id>.json    one Protocol record
+  runs/<r-id>.json         one Run record
+  outbox.json              {messages:[…]} queued conductor messages
+```
+
+- Record file names are built only from server-generated ids that pass `PROTOCOL_ID_RE` / `RUN_ID_RE`. Any other id reads as unknown, and the path builder throws on it.
+- Load reads every record into memory. A file that fails to parse, or whose `id` differs from its file name, throws an error naming the file, and the backend refuses to start.
+- Each write is `atomicWrite`: a temp file, then a rename. A failed write removes its temp file.
+
+### Run record
+
+```js
+{ id, title, protocolId, protocolName,
+  definition: { revision, phases },               // root snapshot
+  definitions: { [protocolId]: { name, revision, phases } },  // every protocol reachable through subprotocol steps, root included
+  status: "active"|"done", completedAt, conductorSessionId /* root only; null on child runs */,
+  project, worktree, parent: {runId, stepId}|null, createdAt, createdBy: Actor,
+  steps: { [stepId]: { status, submission, signoff, trail,
+                       items? /* checklist */, attestations? /* quorum */, check? /* command */, childRunId? /* subprotocol */ } } }
+```
+
+- Stored step status is `open`, `in-progress`, `proof-submitted` or `done`. `locked` is derived by `viewStatus`.
+- A child run copies its parent's `definitions` and takes its own `definition` from them. The protocol store is never read again for a running tree.
+
+### Outbox message
+
+`{id, runId, stepId, text, createdAt, attempts, lastError, nextAttemptAt}`. `nextAttemptAt` is epoch ms; 0 means now.
+
+## Locking and transactions
+
+- One mutex key per store: its `dataDir`. Engine mutations and notifier outbox writes all run under `withLock(store.dataDir, …)`, so one store has a single write path. Tests that open several engines on different temp dirs never contend.
+- `mutate(fn)` runs inside the lock on a transaction (`openTx`):
+  - `tx.run(id)` returns a `structuredClone` of the stored run. `tx.add` and `tx.remove` stage new and deleted runs.
+  - `commit()` writes only runs whose JSON changed, then the engine emits one `change` event per written or deleted record.
+  - A refusal thrown inside `fn` discards the transaction, so a refused call leaves no trace (not even a trail entry).
+- Long cc calls run **outside** the lock: artifact reads in `submitProof` and `humanSignoff`, and the exec in `runCheck`. The guard runs once before the call and again inside the lock before applying, so a state change in between is caught.
+- The notifier calls `enqueue` and `dropRuns` inside the caller's lock, and takes the lock itself around each delivery outcome.
+
+## State machine and settle
+
+- Each operation checks its refusals in the order listed in [protocol.md](protocol.md), then applies its transition.
+- `gateBegin` (an open step in a locked phase) and `gateComplete` (phase unlocked and every dependency done) are the only gate checks.
+- `complete(st, submission, actor, event)` is the only path into `done`. It records `signoff = submission + acceptedBy/At` and appends the trail entry.
+- `settle(tx, run)` runs after every step mutation:
+  1. Loop to a fixed point. A quorum step that is `proof-submitted` with `quorumTally(...).met`, or a subprotocol step whose child run is done, completes if `canComplete` (phase unlocked and dependencies done). Its actor is `PLUGIN`.
+  2. Recompute `status` and `completedAt`.
+  3. If the status changed and the run has a parent:
+     - done → settle the parent;
+     - active → reopen the parent's subprotocol step (if done) through `reopenWithCascade`, then settle the parent.
+- Reopen: `reopenWithCascade` reopens the step, then every **done** step in `dependentsClosure`. Later phases re-lock implicitly, because `phaseLocked` is derived from stored statuses.
+
+## Command-check lifecycle
+
+1. **Start** (`runCheck`, inside the lock): run the refusals, resolve the target, set `check.status = "running"` (open → in-progress), add a `check-started` trail entry, commit.
+2. **Execute** (outside the lock): `executeCheck` → `cc.exec` with the fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`. The exec promise is tracked in `inflight`, and `engine.idle()` awaits all of them.
+3. **Record** (`recordCheck`, inside the lock):
+   - Ignore the result if the step's check is no longer the one started (matched on `startedAt`).
+   - Store the CheckResult and add `check-finished`.
+   - A pass with the gate open completes the step.
+   - Run `settle`.
+   - If no MCP caller is waiting for the result, enqueue the conductor message.
+4. **Wait:**
+   - MCP callers wait up to `checkWaitMs` (`CHECK_WAIT_MS`). The timer callback clears `ctx.awaiting` synchronously. A record that finds `awaiting` false enqueues the message; one that finds it true resolves the race first.
+   - HTTP passes `wait: 0`, so its result is always messaged.
+5. **Recovery:** `store.load()` turns any `running` check into `failed` / `INTERRUPTED` with a `check-finished` entry. This is idempotent.
+
+## Notifier lifecycle
+
+- `enqueue(runId, stepId, text)` appends to the outbox (inside the caller's lock). `kick()` starts a delivery pass. Passes never overlap: a kick during a pass schedules one more pass.
+- Each pass handles every message in turn:
+  - The run is gone → drop the message.
+  - The run tree has no conductor → skip, without counting an attempt.
+  - `nextAttemptAt` is in the future → arm a retry timer.
+  - Otherwise → `cc.sendPrompt(root.conductorSessionId, text)`:
+    - delivered → remove the message;
+    - refused or unreachable → `attempts+1`, `lastError`, `nextAttemptAt = now + NOTIFY_RETRY_MS`, and arm the timer;
+    - at `NOTIFY_MAX_ATTEMPTS` → remove the message and append a `notify-failed` trail entry (with a `change` event).
+- Kick triggers:
+  - `start()` (server boot);
+  - human sign-off;
+  - a recorded check;
+  - `claim_run`;
+  - a PATCH that touches `conductorSessionId`;
+  - the retry timer.
+- Time (`now`) and the timer (`schedule`) are injected.
+
+## Test patterns
+
+- `npm test` runs `tests/run.mjs`, which drives `node:test` serially through its API.
+- `tests/_helpers.mjs`:
+  - deletes `process.env.PROJECTS_ROOT` at import;
+  - `freshDataDir()` creates a temp data dir per test, and `cleanup()` (in `afterEach`) closes fakes and servers, then removes the dirs;
+  - `fakeCc()` is an in-process HTTP server on port 0 serving `POST /api/exec`, `POST /mcp/tools/send_prompt` and `GET /api/instances` from programmable handlers. Every request is recorded. A handler may return a held promise to model a long command;
+  - `makeEngine()` is `buildApp` wired to a fake cc, a fake clock (`clock.tick`) and a recording scheduler (`sched.runAll`);
+  - provides the callers `CONDUCTOR`, `OTHER_CONDUCTOR`, `WORKER_A/B/C`, `ANON`; the protocol builders `step`, `phase`, `protocolBody`, `startRunOf`; and the refusal assertion `refused(promise, code)`.
+- A restart is modelled by a second `makeEngine({dataDir})` on the same dir. No test boots `node server.js`. HTTP tests use `createServer` on port 0.
+- `tests/mcp.test.mjs` validates every json reply against the tool's manifest `outputSchema`, using `tests/_jsonSchemaSubset.mjs`, a port of cc's `src/mcp/jsonSchemaSubset.ts`.
+- `tests/manifest.test.mjs` re-checks the manifest against cc's flat input-schema subset (`checkSchemaSubset` in cc's `src/plugins/manifest.ts`) and pins `CHECK_WAIT_MS` < `mcp.timeoutMs` ≤ cc's `MCP_TIMEOUT_CAP`.

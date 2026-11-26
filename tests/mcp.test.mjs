@@ -1,0 +1,108 @@
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createMcp } from '../src/mcp.js';
+import { validate } from './_jsonSchemaSubset.mjs';
+import { ANON, CONDUCTOR, HUMAN, WORKER_A, WORKER_B, cleanup, makeEngine, phase, protocolBody, step } from './_helpers.mjs';
+
+afterEach(cleanup);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const manifest = JSON.parse(readFileSync(path.join(ROOT, 'conductor.plugin.json'), 'utf8'));
+const toolSchema = (name) => manifest.mcp.tools.find((t) => t.name === name).outputSchema;
+
+async function setup() {
+  const h = await makeEngine();
+  const mcp = createMcp(h.engine);
+  const call = async (tool, args, caller = CONDUCTOR, format = 'json') => {
+    const r = await mcp.handle({ tool, arguments: args, caller, format });
+    assert.equal(r.status, 200);
+    if (format === 'json' && !r.body.code) {
+      const errors = validate(toolSchema(tool), r.body.structured);
+      assert.deepEqual(errors, [], `${tool} reply matches its outputSchema`);
+    }
+    return r.body;
+  };
+  return { h, mcp, call };
+}
+
+test("the dispatch map's tool names equal the manifest's in both directions", async () => {
+  const { mcp } = await setup();
+  assert.deepEqual([...mcp._toolNames()].sort(), manifest.mcp.tools.map((t) => t.name).sort());
+});
+
+test('envelope errors are HTTP 400; unknown tools and refusals are 200 {error, code}', async () => {
+  const { mcp } = await setup();
+  assert.equal((await mcp.handle({ arguments: {} })).status, 400);
+  assert.equal((await mcp.handle({ tool: 'list_runs', format: 'xml' })).status, 400);
+  const unknown = await mcp.handle({ tool: 'constructor', caller: CONDUCTOR });
+  assert.deepEqual([unknown.status, unknown.body.code], [200, 'TOOL_UNKNOWN']);
+  const refused = await mcp.handle({ tool: 'get_run', arguments: { runId: 'r-0000000000' }, caller: CONDUCTOR, format: 'json' });
+  assert.equal(refused.status, 200);
+  assert.equal(refused.body.code, 'RUN_UNKNOWN');
+  assert.equal(typeof refused.body.error, 'string');
+  assert.equal('structured' in refused.body, false);
+});
+
+test("every tool's json reply validates against its manifest outputSchema across a full walk", async () => {
+  const { h, call } = await setup();
+  h.cc.setExec(() => ({ status: 200, json: { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 3 } }));
+  const child = await h.engine.createProtocol(protocolBody([phase('x', [step('inner')])], 'Child'));
+  const p = await h.engine.createProtocol(protocolBody([
+    phase('one', [
+      step('free', 'freeform', { artifactsRequired: true }),
+      step('list', 'checklist', { items: [{ id: 'i1', text: 'item one' }] }),
+      step('cmd', 'command', { command: { shell: 'true' } }),
+      step('q', 'quorum', { quorum: { required: 1, of: 1 } }),
+      step('sub', 'subprotocol', { protocolId: child.id }),
+      step('hum', 'human'),
+    ]),
+  ]));
+  await call('list_protocols', {});
+  await call('describe_protocol', { protocolId: p.id });
+  const { structured: { run } } = await call('start_run', { protocolId: p.id, project: 'demo' });
+  await call('list_runs', { status: 'all' });
+  await call('submit_proof', { runId: run.id, stepId: 'free', proof: 'p', artifacts: [{ content: 'c', label: 'l' }] }, WORKER_A);
+  await call('review_proof', { runId: run.id, stepId: 'free', verdict: 'accept' });
+  await call('submit_proof', { runId: run.id, stepId: 'list', itemId: 'i1', proof: 'p', accept: true });
+  await call('submit_proof', { runId: run.id, stepId: 'list', proof: 'final' });
+  await call('review_proof', { runId: run.id, stepId: 'list', verdict: 'reject', reason: 'more' });
+  await call('run_check', { runId: run.id, stepId: 'cmd' }, WORKER_A);
+  await call('submit_proof', { runId: run.id, stepId: 'q', proof: 'q' }, WORKER_A);
+  await call('attest', { runId: run.id, stepId: 'q', verdict: 'approve' }, WORKER_B);
+  await call('start_step', { runId: run.id, stepId: 'sub' }, WORKER_A);
+  await h.engine.humanSignoff(run.id, 'hum', { proof: 'ok' }, HUMAN);
+  await call('reopen_step', { runId: run.id, stepId: 'free', reason: 'again' });
+  await call('claim_run', { runId: run.id });
+  const full = await call('get_run', { runId: run.id });
+  assert.equal(full.structured.run.phases[0].steps.length, 6);
+  for (const s of ['free', 'list', 'cmd', 'q', 'sub', 'hum']) await call('get_run', { runId: run.id, stepId: s });
+});
+
+test('text replies are {text}', async () => {
+  const { h, call } = await setup();
+  const p = await h.engine.createProtocol(protocolBody([phase('one', [step('a')]), phase('two', [step('b')])]));
+  const start = await call('start_run', { protocolId: p.id }, CONDUCTOR, 'text');
+  assert.deepEqual(Object.keys(start), ['text']);
+  const runId = /run (r-[0-9a-f]{10})/.exec(start.text)[1];
+  assert.match(start.text, /## Phase two \[locked\]/);
+  const sub = await call('submit_proof', { runId, stepId: 'a', proof: 'did it', accept: true }, CONDUCTOR, 'text');
+  assert.match(sub.text, /^step a: done · run active \(1\/2 steps\)$/);
+  const detail = await call('get_run', { runId, stepId: 'a' }, CONDUCTOR, 'text');
+  assert.match(detail.text, /signed-off/);
+  assert.match(detail.text, /did it/);
+  for (const tool of ['list_protocols', 'list_runs']) assert.deepEqual(Object.keys(await call(tool, {}, CONDUCTOR, 'text')), ['text']);
+});
+
+test('caller identity reaches the engine: a .conduct caller is a conductor, others workers, a null session anonymous', async () => {
+  const { h, mcp, call } = await setup();
+  const p = await h.engine.createProtocol(protocolBody([phase('one', [step('a')])]));
+  assert.equal((await call('start_run', { protocolId: p.id }, WORKER_A)).code, 'NOT_CONDUCTOR');
+  assert.equal((await call('start_run', { protocolId: p.id }, ANON)).code, 'CALLER_ANONYMOUS');
+  assert.equal((await mcp.handle({ tool: 'start_run', arguments: { protocolId: p.id }, format: 'json' })).body.code, 'CALLER_ANONYMOUS', 'no caller at all is anonymous');
+  const { structured: { run } } = await call('start_run', { protocolId: p.id }, CONDUCTOR);
+  assert.equal(run.conductorSessionId, CONDUCTOR.sessionId);
+  assert.equal((await call('list_runs', {}, ANON)).structured.runs.length, 1, 'reads allow anonymous callers');
+  assert.equal((await call('submit_proof', { runId: run.id, stepId: 'a', proof: 'x', accept: true }, WORKER_A)).code, 'NOT_ASSIGNED_CONDUCTOR');
+});

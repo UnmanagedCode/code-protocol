@@ -1,0 +1,102 @@
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { NOTIFY_MAX_ATTEMPTS, NOTIFY_RETRY_MS } from '../src/limits.js';
+import { CONDUCTOR, HUMAN, OTHER_CONDUCTOR, WORKER_A, WORKER_B, actor, cleanup, fakeCc, freshDataDir, makeEngine, phase, refused, startRunOf, step, stepOf } from './_helpers.mjs';
+
+afterEach(cleanup);
+const C = actor(CONDUCTOR);
+const W = actor(WORKER_A);
+
+test('every MCP proof path on a human step is refused HUMAN_ONLY', async () => {
+  const h = await makeEngine();
+  const { runId } = await startRunOf(h, [phase('one', [step('ok', 'human')])]);
+  await refused(h.engine.submitProof(runId, 'ok', { proof: 'x' }, W), 'HUMAN_ONLY');
+  await refused(h.engine.submitProof(runId, 'ok', { proof: 'x', accept: true }, C), 'HUMAN_ONLY');
+  await refused(h.engine.reviewProof(runId, 'ok', { verdict: 'accept' }, C), 'HUMAN_ONLY');
+  await refused(h.engine.attest(runId, 'ok', { verdict: 'approve' }, actor(WORKER_B)), 'HUMAN_ONLY');
+  await refused(h.engine.runCheck(runId, 'ok', W), 'HUMAN_ONLY');
+  await refused(h.engine.humanSignoff(runId, 'ok', { proof: 'x' }, C), 'HUMAN_ONLY');
+  assert.equal(stepOf(h, runId, 'ok').status, 'open');
+});
+
+test('a human sign-off completes the step and sends send_prompt to the assigned conductor with the run id and step title, without the proof text', async () => {
+  const h = await makeEngine();
+  const { runId } = await startRunOf(h, [phase('one', [step('ok', 'human', { title: 'Product owner approval' })])]);
+  await h.engine.humanSignoff(runId, 'ok', { proof: 'SECRET-PROOF-TEXT approved in review' }, HUMAN);
+  await h.notifier.idle();
+  const st = stepOf(h, runId, 'ok');
+  assert.equal(st.status, 'done');
+  assert.deepEqual(st.signoff.acceptedBy, { kind: 'human', sessionId: null });
+  const prompts = h.cc.prompts();
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].body.sessionId, CONDUCTOR.sessionId);
+  assert.match(prompts[0].body.text, new RegExp(runId));
+  assert.match(prompts[0].body.text, /Product owner approval/);
+  assert.match(prompts[0].body.text, /the run is now done/);
+  assert.doesNotMatch(prompts[0].body.text, /SECRET-PROOF-TEXT/);
+  assert.deepEqual(h.store.outbox(), [], 'a delivered message leaves the outbox');
+});
+
+test('a human sign-off obeys the gate: PHASE_LOCKED in a locked phase, DEPS_INCOMPLETE with open dependencies', async () => {
+  const h = await makeEngine();
+  const { runId } = await startRunOf(h, [phase('one', [step('a'), step('ok', 'human', { dependsOn: ['a'] })]), phase('two', [step('late', 'human')])]);
+  await refused(h.engine.humanSignoff(runId, 'late', { proof: 'x' }, HUMAN), 'PHASE_LOCKED');
+  await refused(h.engine.humanSignoff(runId, 'ok', { proof: 'x' }, HUMAN), 'DEPS_INCOMPLETE');
+  await refused(h.engine.humanSignoff(runId, 'a', { proof: 'x' }, HUMAN), 'WRONG_STEP_TYPE');
+});
+
+test('with no conductor the message waits, consuming no attempt, and is delivered on claim_run', async () => {
+  const h = await makeEngine();
+  const p = await h.engine.createProtocol({ name: 'P', phases: [phase('one', [step('ok', 'human')])] });
+  const runId = await h.engine.startRun({ protocolId: p.id }, HUMAN);
+  await h.engine.humanSignoff(runId, 'ok', { proof: 'fine' }, HUMAN);
+  await h.notifier.idle();
+  assert.equal(h.cc.prompts().length, 0);
+  assert.equal(h.store.outbox().length, 1);
+  assert.equal(h.store.outbox()[0].attempts, 0);
+  await h.engine.claimRun(runId, {}, actor(OTHER_CONDUCTOR));
+  await h.notifier.idle();
+  assert.equal(h.cc.prompts().length, 1);
+  assert.equal(h.cc.prompts()[0].body.sessionId, OTHER_CONDUCTOR.sessionId);
+  assert.equal(h.store.outbox().length, 0);
+});
+
+test('a refused send is retried on the injected schedule and dropped with a notify-failed trail entry after NOTIFY_MAX_ATTEMPTS', async () => {
+  const h = await makeEngine();
+  h.cc.setSendPrompt(() => ({ status: 200, json: { error: 'no such session', code: 'SESSION_UNKNOWN' } }));
+  const { runId } = await startRunOf(h, [phase('one', [step('ok', 'human')])]);
+  await h.engine.humanSignoff(runId, 'ok', { proof: 'fine' }, HUMAN);
+  await h.notifier.idle();
+  assert.equal(h.store.outbox()[0].attempts, 1);
+  assert.match(h.store.outbox()[0].lastError, /SESSION_UNKNOWN/);
+  for (let i = 1; i < NOTIFY_MAX_ATTEMPTS; i++) {
+    assert.equal(h.sched.queue.length, 1, `retry ${i} is scheduled`);
+    assert.equal(h.sched.queue[0].ms, NOTIFY_RETRY_MS);
+    h.clock.tick(NOTIFY_RETRY_MS);
+    await h.sched.runAll();
+    await h.notifier.idle();
+  }
+  assert.equal(h.cc.prompts().length, NOTIFY_MAX_ATTEMPTS);
+  assert.deepEqual(h.store.outbox(), []);
+  const failed = stepOf(h, runId, 'ok').trail.at(-1);
+  assert.equal(failed.event, 'notify-failed');
+  assert.equal(failed.attempts, NOTIFY_MAX_ATTEMPTS);
+});
+
+test('a queued message survives an engine restart and is delivered by start()', async () => {
+  const dataDir = await freshDataDir();
+  const cc = await fakeCc();
+  cc.setSendPrompt(() => ({ status: 502, json: { error: 'cc down' } }));
+  const h1 = await makeEngine({ dataDir, cc });
+  const { runId } = await startRunOf(h1, [phase('one', [step('ok', 'human')])]);
+  await h1.engine.humanSignoff(runId, 'ok', { proof: 'fine' }, HUMAN);
+  await h1.notifier.idle();
+  assert.equal(h1.store.outbox().length, 1);
+  cc.setSendPrompt(() => ({ status: 200, json: { ok: true } }));
+  const h2 = await makeEngine({ dataDir, cc });
+  assert.equal(h2.store.outbox().length, 1, 'the outbox was reloaded');
+  h2.clock.tick(NOTIFY_RETRY_MS);
+  await h2.notifier.start();
+  assert.deepEqual(h2.store.outbox(), []);
+  assert.equal(cc.prompts().at(-1).body.sessionId, CONDUCTOR.sessionId);
+});

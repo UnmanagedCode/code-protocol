@@ -1,0 +1,17 @@
+{
+  "name": "code-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Code Protocol — protocols of phased, proof-gated steps that guide a code-conductor run to done",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/run.mjs"
+  },
+  "dependencies": {
+    "express": "^4.22.2"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}
