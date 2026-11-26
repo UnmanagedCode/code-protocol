@@ -2,7 +2,7 @@ import express from 'express';
 import { CodedError, statusFor } from './errors.js';
 import { HUMAN, isConductorProject } from './identity.js';
 import { HTTP_BODY_MAX_BYTES, SSE_MAX_CLIENTS } from './limits.js';
-import { createMcp } from './mcp.js';
+import { createMcp, refusalBody } from './mcp.js';
 import * as V from './views.js';
 
 // The HTTP API under /api (docs/protocol.md). Every route acts as HUMAN; a refusal
@@ -22,7 +22,7 @@ export function buildRoutes({ engine, cc, log = console, sseMaxClients = SSE_MAX
       await fn(req, res);
     } catch (e) {
       if (e instanceof CodedError) {
-        res.status(statusFor(e.code)).json({ error: e.message, code: e.code, ...(e.details !== undefined ? { details: e.details } : {}) });
+        res.status(statusFor(e.code)).json(refusalBody(e));
         return;
       }
       log.error('code-protocol: request failed', e);
@@ -109,8 +109,12 @@ export function buildRoutes({ engine, cc, log = console, sseMaxClients = SSE_MAX
   // A malformed JSON body (express.json) or other middleware error.
   r.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
-    if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') {
-      res.status(err.status ?? 400).json({ error: `bad request body: ${err.message}`, code: 'INVALID_ARGUMENT' });
+    if (err.type === 'entity.too.large') {
+      res.status(statusFor('PAYLOAD_TOO_LARGE')).json({ error: `the request body exceeds ${HTTP_BODY_MAX_BYTES} bytes`, code: 'PAYLOAD_TOO_LARGE' });
+      return;
+    }
+    if (err.type === 'entity.parse.failed') {
+      res.status(statusFor('INVALID_ARGUMENT')).json({ error: 'bad request body: not valid JSON', code: 'INVALID_ARGUMENT' });
       return;
     }
     log.error('code-protocol: request failed', err);

@@ -157,3 +157,56 @@ test('a message waiting longer than NOTIFY_UNASSIGNED_TTL_MS without a conductor
   assert.match(failed.lastError, /no conductor was assigned/);
   assert.equal(h.cc.prompts().length, 0);
 });
+
+test('an update while a message is being sent is queued separately (folded 0), never folded into the in-flight message', async () => {
+  const h = await makeEngine();
+  let release;
+  h.cc.setSendPrompt(() => new Promise((r) => { release = () => r({ status: 200, json: { ok: true } }); }));
+  const { runId } = await startRunOf(h, [phase('one', [step('a', 'human'), step('b', 'human')])]);
+  await h.engine.humanSignoff(runId, 'a', { proof: 'fine' }, HUMAN);
+  while (!release) await new Promise((r) => setImmediate(r));
+  await h.engine.humanSignoff(runId, 'b', { proof: 'fine' }, HUMAN);
+  const pending = h.store.outbox();
+  assert.equal(pending.length, 2, 'the in-flight message and a separate new one');
+  assert.deepEqual(pending.map((m) => [m.stepId, m.folded]), [['a', 0], ['b', 0]]);
+  h.cc.setSendPrompt(() => ({ status: 200, json: { ok: true } }));
+  release();
+  await h.notifier.idle();
+  const texts = h.cc.prompts().map((r) => r.body.text);
+  assert.equal(texts.length, 2);
+  assert.match(texts[0], /Step a/);
+  assert.match(texts[1], /Step b/);
+  assert.ok(texts.every((t) => !/folded/.test(t)));
+  assert.deepEqual(h.store.outbox(), []);
+});
+
+test('a failed in-flight message folds into the update queued during its send, keeping one pending message per run', async () => {
+  const h = await makeEngine();
+  let release;
+  h.cc.setSendPrompt(() => new Promise((r) => { release = () => r({ status: 502, json: { error: 'down' } }); }));
+  const { runId } = await startRunOf(h, [phase('one', [step('a', 'human'), step('b', 'human')])]);
+  await h.engine.humanSignoff(runId, 'a', { proof: 'fine' }, HUMAN);
+  while (!release) await new Promise((r) => setImmediate(r));
+  await h.engine.humanSignoff(runId, 'b', { proof: 'fine' }, HUMAN);
+  release();
+  await h.notifier.idle();
+  const pending = h.store.outbox();
+  assert.equal(pending.length, 1);
+  assert.deepEqual([pending[0].stepId, pending[0].folded, pending[0].attempts], ['b', 1, 1]);
+});
+
+test('a replacing update inherits the retry state, so a run producing updates while sends fail still reaches NOTIFY_MAX_ATTEMPTS', async () => {
+  const h = await makeEngine();
+  h.cc.setSendPrompt(() => ({ status: 502, json: { error: 'down' } }));
+  const { runId } = await startRunOf(h, [phase('one', [step('ok', 'human')])]);
+  for (let i = 0; i < NOTIFY_MAX_ATTEMPTS && h.cc.prompts().length < NOTIFY_MAX_ATTEMPTS; i++) {
+    await h.engine.humanSignoff(runId, 'ok', { proof: `round ${i}` }, HUMAN);
+    await h.notifier.idle();
+    if (h.store.outbox().length) assert.equal(h.store.outbox()[0].attempts, i + 1, 'attempts carried across replacements');
+    await h.engine.reopen(runId, 'ok', { reason: 'again' }, HUMAN);
+    h.clock.tick(NOTIFY_RETRY_MS);
+  }
+  assert.equal(h.cc.prompts().length, NOTIFY_MAX_ATTEMPTS);
+  assert.deepEqual(h.store.outbox(), []);
+  assert.equal(stepOf(h, runId, 'ok').trail.filter((e) => e.event === 'notify-failed').length, 1);
+});

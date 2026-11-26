@@ -39,7 +39,10 @@ export function stepView(run, stepId, { trail = false } = {}) {
   }
   if (def.type === 'command') v.check = st.check;
   if (def.type === 'subprotocol') v.childRunId = st.childRunId;
-  if (trail) v.trail = st.trail;
+  if (trail) {
+    v.trail = st.trail;
+    v.trailDropped = st.trailDropped ?? 0;
+  }
   return v;
 }
 
@@ -61,10 +64,11 @@ export function stepResult(engine, { runId, stepId }) {
 
 // ---------------------------------------------------------------- text ----
 
-// Text replies reach a terminal: C0/C1 control characters (ANSI escapes included)
-// are removed, keeping only newline and tab. json replies are left untouched.
-const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
-export const terminalSafe = (text) => text.replace(CONTROL_RE, '');
+// Full proof and artifacts of the step's current submission or sign-off (the
+// trail holds summaries only).
+function submissionLines(sub) {
+  return [`  by ${who(sub.submittedBy)}${sub.acceptedBy ? `, accepted by ${who(sub.acceptedBy)}` : ''}:`, indent(sub.proof, 4), ...artifactLines(sub.artifacts)];
+}
 
 const who = (a) => (a ? (a.sessionId ? `${a.kind} ${a.sessionId}` : a.kind) : 'unknown');
 const preview = (s) => {
@@ -152,7 +156,13 @@ function trailLine(e) {
   }
   const sub = e.submission ?? e.signoff;
   if (sub) {
-    lines.push(`    proof by ${who(sub.submittedBy)}:`, indent(sub.proof, 6), ...artifactLines(sub.artifacts ?? []));
+    lines.push(`    proof by ${who(sub.submittedBy)} (${sub.proofChars} chars): ${preview(sub.proofPreview)}`);
+    for (const a of sub.artifacts) {
+      lines.push(a.kind === 'file'
+        ? `    artifact ${a.project}${a.worktree ? `/${a.worktree}` : ''}:${a.path}${a.lines ? `:${a.lines.start}-${a.lines.end}` : ''}${a.snapshotChars ? ` (${a.snapshotChars} chars snapshotted)` : ''}`
+        : `    artifact ${a.label ?? 'content'} (${a.chars} chars)`);
+    }
+    if (sub.artifactCount > sub.artifacts.length) lines.push(`    … ${sub.artifactCount - sub.artifacts.length} more artifacts`);
   }
   if (e.event === 'notify-failed') lines.push(`    after ${e.attempts} attempts: ${e.lastError}`);
   return lines.join('\n');
@@ -161,7 +171,9 @@ function trailLine(e) {
 export function textStep({ run, step }) {
   const lines = [runHeader(run), '', `[${step.status}] ${step.id} — ${step.title} (${step.type})`];
   if (step.dod) lines.push(`done when: ${step.dod}`);
-  lines.push(...stepHints(step), '', 'trail:');
+  if (step.submission) lines.push('', 'pending proof:', ...submissionLines(step.submission));
+  if (step.signoff) lines.push('', 'signed off:', ...submissionLines(step.signoff));
+  lines.push(...stepHints(step), '', `trail${step.trailDropped ? ` (${step.trailDropped} older entries dropped)` : ''}:`);
   lines.push(...(step.trail.length ? step.trail.map(trailLine) : ['  (empty)']));
   return lines.join('\n');
 }

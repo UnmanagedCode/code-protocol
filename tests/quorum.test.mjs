@@ -56,7 +56,7 @@ test('objections beyond M − N auto-reject the submission (quorum-failed)', asy
   assert.equal(st.submission, null);
   assert.deepEqual(st.attestations, []);
   const failed = st.trail.find((e) => e.event === 'quorum-failed');
-  assert.equal(failed.submission.proof, 'design doc v2');
+  assert.equal(failed.submission.proofPreview, 'design doc v2');
   assert.equal(failed.attestations.length, 2);
   await refused(h.engine.attest(runId, 'q', { verdict: 'approve' }, WD), 'NO_PENDING_PROOF');
 });

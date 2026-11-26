@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { READ_SCRIPT } from '../src/artifacts.js';
-import { CONTENT_ARTIFACTS_TOTAL_MAX_CHARS, CONTENT_ARTIFACT_MAX_CHARS } from '../src/limits.js';
+import { ARTIFACT_TEXT_TOTAL_MAX_CHARS, CONTENT_ARTIFACT_MAX_CHARS, SNAPSHOT_MAX_BYTES } from '../src/limits.js';
 import { CONDUCTOR, HUMAN, WORKER_A, actor, cleanup, freshDataDir, localExec, makeEngine, phase, protocolBody, refused, startRunOf, step, stepOf } from './_helpers.mjs';
 
 afterEach(cleanup);
@@ -100,10 +100,10 @@ test('absolute paths, .. segments, oversized line numbers and malformed artifact
   assert.equal(h.cc.execs().length, 0);
 });
 
-test('content artifacts of one submission are capped in total at CONTENT_ARTIFACTS_TOTAL_MAX_CHARS', async () => {
+test('content artifacts of one submission are capped in total at ARTIFACT_TEXT_TOTAL_MAX_CHARS', async () => {
   const h = await makeEngine();
   const { runId } = await startRunOf(h, [phase('one', [step('a'), step('b')])]);
-  const n = Math.floor(CONTENT_ARTIFACTS_TOTAL_MAX_CHARS / CONTENT_ARTIFACT_MAX_CHARS);
+  const n = Math.floor(ARTIFACT_TEXT_TOTAL_MAX_CHARS / CONTENT_ARTIFACT_MAX_CHARS);
   const full = Array.from({ length: n }, () => ({ content: 'x'.repeat(CONTENT_ARTIFACT_MAX_CHARS) }));
   await h.engine.submitProof(runId, 'a', { proof: 'at the budget', artifacts: full }, W);
   const e = await refused(h.engine.submitProof(runId, 'b', { proof: 'over', artifacts: [...full, { content: 'x' }] }, W), 'ARTIFACT_INVALID');
@@ -137,4 +137,31 @@ test('a worker may reference files only in the run target (ARTIFACT_TARGET_FORBI
   await h.engine.submitProof(runId, 'b', { proof: 'x', artifacts: [{ path: 'f.txt', project: 'other' }] }, C);
   await h.engine.humanSignoff(runId, 'ok', { proof: 'x', artifacts: [{ path: 'f.txt', project: 'other' }] }, HUMAN);
   assert.equal(stepOf(h, runId, 'ok').status, 'done');
+});
+
+test('line snapshots count toward the per-submission artifact text budget with content artifacts', async () => {
+  const h = await makeEngine();
+  const line = 'y'.repeat(199);
+  const root = await projectRoot({ 'big.txt': `${Array.from({ length: 500 }, () => line).join('\n')}\n` });
+  h.cc.setExec(localExec({ 'demo/': root }));
+  const { runId } = await startRunOf(h, [phase('one', [step('a'), step('b')])]);
+  // A 500-line range of this file is clipped to a SNAPSHOT_MAX_BYTES snapshot.
+  const over = ARTIFACT_TEXT_TOTAL_MAX_CHARS - SNAPSHOT_MAX_BYTES + 1; // content chars that leave no room for the snapshot
+  const contents = [{ content: 'c'.repeat(over - 1) }, { content: 'c' }];
+  const e = await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [...contents, { path: 'big.txt', lines: '1-500' }] }, W), 'ARTIFACT_INVALID');
+  assert.equal(e.details.index, 2, 'refused at the snapshot that crosses the budget');
+  const three = Array.from({ length: Math.floor(ARTIFACT_TEXT_TOTAL_MAX_CHARS / SNAPSHOT_MAX_BYTES) + 1 }, () => ({ path: 'big.txt', lines: '1-500' }));
+  await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: three }, W), 'ARTIFACT_INVALID');
+  assert.equal(stepOf(h, runId, 'a').status, 'open');
+  await h.engine.submitProof(runId, 'b', { proof: 'x', artifacts: [{ content: 'c'.repeat(ARTIFACT_TEXT_TOTAL_MAX_CHARS - SNAPSHOT_MAX_BYTES) }, { path: 'big.txt', lines: '1-500' }] }, W);
+  assert.equal(stepOf(h, runId, 'b').submission.artifacts[1].snapshot.text.length, SNAPSHOT_MAX_BYTES);
+});
+
+test('a read killed by a signal is ARTIFACT_UNREADABLE with a named reason, never "exited null"', async () => {
+  const h = await makeEngine();
+  h.cc.setExec(() => ({ status: 200, json: { exitCode: null, stdout: '', stderr: '', durationMs: 1 } }));
+  const { runId } = await startRunOf(h, [phase('one', [step('a')])]);
+  const e = await refused(h.engine.submitProof(runId, 'a', { proof: 'x', artifacts: [{ path: 'f.txt' }] }, W), 'ARTIFACT_UNREADABLE');
+  assert.match(e.details.reason, /killed by a signal/);
+  assert.doesNotMatch(e.message, /null/);
 });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROTOCOL_ID_RE, RUN_ID_RE } from './ids.js';
+import { appendTrail, dropOutputTails } from './trail.js';
 
 // File store under the plugin data dir:
 //   <dataDir>/protocols/<p-id>.json   one protocol definition each
@@ -60,8 +61,9 @@ export function createStore({ dataDir, now = Date.now }) {
       let touched = false;
       for (const st of Object.values(run.steps)) {
         if (st.check?.status !== 'running') continue;
+        dropOutputTails(st.trail);
         st.check = { ...st.check, status: 'failed', code: 'INTERRUPTED', error: 'the plugin stopped while the command ran', finishedAt: at };
-        st.trail.push({ at, actor: { kind: 'plugin', sessionId: null }, event: 'check-finished', check: st.check });
+        appendTrail(st, { at, actor: { kind: 'plugin', sessionId: null }, event: 'check-finished', check: st.check });
         touched = true;
       }
       if (touched) putRun(run);

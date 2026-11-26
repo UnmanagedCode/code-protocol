@@ -6,10 +6,11 @@ export const PROOF_MAX_CHARS = 20000;
 export const REASON_MAX_CHARS = 4000;
 export const ARTIFACTS_MAX = 20;
 export const CONTENT_ARTIFACT_MAX_CHARS = 65536;
-// Total content-artifact text per submission. With PROOF_MAX_CHARS and the file
-// artifact fields it keeps the worst-case JSON body (every char escaped to 6
-// bytes) under HTTP_BODY_MAX_BYTES (tests/limits.test.mjs pins it).
-export const CONTENT_ARTIFACTS_TOTAL_MAX_CHARS = 131072;
+// Total artifact text one submission stores: content artifacts plus line
+// snapshots. With PROOF_MAX_CHARS and the file artifact fields it keeps the
+// worst-case JSON body (every char escaped to 6 bytes) under HTTP_BODY_MAX_BYTES
+// (tests/limits.test.mjs pins it).
+export const ARTIFACT_TEXT_TOTAL_MAX_CHARS = 131072;
 export const PATH_MAX_CHARS = 1024;
 export const SNAPSHOT_MAX_LINES = 500;
 export const SNAPSHOT_MAX_BYTES = 65536;
@@ -52,6 +53,13 @@ export const TEXT_MAX_CHARS = 20000;
 
 // Text views
 export const TEXT_PROOF_PREVIEW_CHARS = 300;
+
+// Step trails (src/trail.js)
+export const TRAIL_MAX_ENTRIES = 100;
+// Proof preview, artifact path and label length kept in a trail summary.
+export const TRAIL_PREVIEW_CHARS = 300;
+// Artifacts listed individually in a trail summary (the count covers the rest).
+export const TRAIL_SUMMARY_ARTIFACTS = 5;
 
 // HTTP API
 export const HTTP_BODY_MAX_BYTES = 2 * 1024 * 1024;

@@ -68,7 +68,7 @@ test('rejection returns the step to in-progress with the reason and the rejected
   const last = st.trail.at(-1);
   assert.equal(last.event, 'rejected');
   assert.equal(last.reason, 'no tests');
-  assert.equal(last.submission.proof, 'weak');
+  assert.equal(last.submission.proofPreview, 'weak');
   await refused(h.engine.reviewProof(runId, 'a', { verdict: 'accept' }, C), 'NO_PENDING_PROOF');
 });
 
@@ -96,7 +96,7 @@ test('artifactsRequired refuses a proof without artifacts (ARTIFACTS_REQUIRED)',
   assert.equal(stepOf(h, runId, 'a').status, 'proof-submitted');
 });
 
-test('every sign-off records its proof text and artifacts in signoff and in the trail', async () => {
+test('every sign-off records its full proof and artifacts in signoff and a summary of them in the trail', async () => {
   const h = await makeEngine();
   const { runId } = await startRunOf(h, [phase('one', [step('a')])]);
   const artifacts = [{ content: 'evidence text', label: 'notes' }];
@@ -107,6 +107,6 @@ test('every sign-off records its proof text and artifacts in signoff and in the 
   assert.equal(st.signoff.proof, 'it works');
   assert.deepEqual(st.signoff.artifacts, expectArtifacts);
   const accepted = st.trail.find((e) => e.event === 'accepted');
-  assert.equal(accepted.submission.proof, 'it works');
-  assert.deepEqual(accepted.submission.artifacts, expectArtifacts);
+  assert.equal(accepted.submission.proofPreview, 'it works');
+  assert.deepEqual(accepted.submission.artifacts, [{ kind: 'content', label: 'notes', chars: 'evidence text'.length }], 'the trail carries a summary; the full text lives on signoff');
 });

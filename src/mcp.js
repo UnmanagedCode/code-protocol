@@ -1,5 +1,6 @@
 import { CodedError } from './errors.js';
 import { actorFromCaller } from './identity.js';
+import { scrubDeep, terminalSafe } from './sanitize.js';
 import * as V from './views.js';
 
 // MCP dispatch: cc forwards {tool, arguments, caller, format}. A success is
@@ -67,6 +68,10 @@ function buildHandlers(engine) {
 
 const FORMATS = new Set(['text', 'json']);
 
+// A refusal embeds caller input (ids, paths, names): its message and every
+// string in its details are made terminal-safe, in both formats.
+export const refusalBody = (e) => ({ error: terminalSafe(e.message), code: e.code, ...(e.details !== undefined ? { details: scrubDeep(e.details) } : {}) });
+
 export function createMcp(engine, { log = console } = {}) {
   const handlers = buildHandlers(engine);
   return {
@@ -83,9 +88,9 @@ export function createMcp(engine, { log = console } = {}) {
       try {
         const h = handlers[tool];
         const structured = await h.run(a, actorFromCaller(caller));
-        return { status: 200, body: format === 'json' ? { structured } : { text: V.terminalSafe(h.text(structured)) } };
+        return { status: 200, body: format === 'json' ? { structured } : { text: terminalSafe(h.text(structured)) } };
       } catch (e) {
-        if (e instanceof CodedError) return { status: 200, body: { error: e.message, code: e.code, ...(e.details !== undefined ? { details: e.details } : {}) } };
+        if (e instanceof CodedError) return { status: 200, body: refusalBody(e) };
         log.error(`code-protocol: tool ${tool} failed`, e);
         return { status: 200, body: { error: 'internal error (details in the plugin log)', code: 'INTERNAL' } };
       }

@@ -11,6 +11,7 @@ export class CodedError extends Error {
 
 export const HTTP_STATUS = Object.freeze({
   INVALID_ARGUMENT: 400,
+  PAYLOAD_TOO_LARGE: 413,
   DEFINITION_INVALID: 400,
   ARTIFACT_INVALID: 400,
   ARTIFACTS_REQUIRED: 400,

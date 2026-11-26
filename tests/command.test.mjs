@@ -214,3 +214,22 @@ test('only the latest check keeps output tails: earlier check results in the tra
   const json = JSON.stringify(st);
   assert.doesNotMatch(json, /first out|first err|second out/);
 });
+
+test('after a restart only the latest check keeps output: recovery drops the tails of earlier checks', async () => {
+  const dataDir = await freshDataDir();
+  const cc = await fakeCc();
+  const h1 = await makeEngine({ dataDir, cc, checkWaitMs: 5 });
+  const { runId } = await startRunOf(h1, [phase('one', [cmd('t', { shell: 'npm test' })])]);
+  cc.setExec(ok({ exitCode: 1, stdout: 'earlier output' }));
+  await h1.engine.runCheck(runId, 't', W);
+  cc.setExec(() => new Promise(() => {}));
+  await h1.engine.runCheck(runId, 't', W);
+  const h2 = await makeEngine({ dataDir, cc: await fakeCc() });
+  const st = stepOf(h2, runId, 't');
+  const finished = st.trail.filter((e) => e.event === 'check-finished').map((e) => e.check);
+  assert.deepEqual(finished.map((c) => c.code), [null, 'INTERRUPTED']);
+  assert.deepEqual([finished[0].stdoutTail, finished[0].stderrTail], [null, null]);
+  assert.equal(finished[0].exitCode, 1);
+  assert.doesNotMatch(JSON.stringify(st), /earlier output/);
+  await cc.close();
+});

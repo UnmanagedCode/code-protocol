@@ -16,12 +16,14 @@ The contracts are in [protocol.md](protocol.md) and the behaviour in [features.m
 | `src/validate.js` | `validateProtocol`: shape, ids, dependencies, cycles, sub-protocol references and cycles. |
 | `src/identity.js` | `actorFromCaller`, `HUMAN`, `PLUGIN`, `requireSession`, `requireConductor`, `isAssigned`. |
 | `src/gating.js` | Pure rules over a run: `phaseLocked`, `depsDone`, `phaseStatus`, `runDone`, `viewStatus`, `dependentsClosure`, `progress`, `quorumTally`. |
-| `src/engine.js` | Every operation, the transaction, `settle`, the reopen cascade and the command-check lifecycle. Emits `change` events. `messageTitle` flattens titles for conductor messages; `dropOutputTails` keeps output only on a step's latest check. |
-| `src/artifacts.js` | Artifact parsing (incl. the per-submission content budget), target resolution and scope (`ARTIFACT_TARGET_FORBIDDEN`), and verification plus line snapshots through `READ_SCRIPT` run by cc exec on the target system. |
+| `src/engine.js` | Every operation, the transaction, `settle`, the reopen cascade and the command-check lifecycle. Emits `change` events. |
+| `src/trail.js` | The bounded trail: `appendTrail` (summarizes submissions and attestations, trims to `TRAIL_MAX_ENTRIES`, counts `trailDropped`), `submissionSummary`, `dropOutputTails`. Used by the engine, the notifier and store recovery. |
+| `src/sanitize.js` | Text safety: `terminalSafe` (MCP text replies and every refusal), `scrubDeep` (refusal details), `messageTitle` (titles in conductor messages). |
+| `src/artifacts.js` | Artifact parsing (content counts toward the per-submission `ARTIFACT_TEXT_TOTAL_MAX_CHARS` budget; snapshots are added at read time), target resolution and scope (`ARTIFACT_TARGET_FORBIDDEN`), and verification plus line snapshots through `READ_SCRIPT` run by cc exec on the target system. |
 | `src/runner.js` | Command target resolution and `executeCheck`, which maps a cc exec response to a CheckResult and never throws. |
 | `src/cc.js` | cc client: `exec`, `sendPrompt` (never throws), `instances`. |
 | `src/notifier.js` | Persisted outbox and delivery to the run tree's assigned conductor. |
-| `src/views.js` | JSON views and text renderers, shared by MCP and HTTP. `terminalSafe` strips control characters from every MCP text reply. |
+| `src/views.js` | JSON views and text renderers, shared by MCP and HTTP. |
 | `src/mcp.js` | `createMcp(engine)`: the tool dispatch map → engine, format handling and refusal mapping. |
 | `src/routes.js` | `buildRoutes({engine, cc, sseMaxClients})`: the HTTP API, `POST /api/mcp` and SSE (stream cap; a stream whose write cannot be buffered is destroyed). Unexpected errors answer a fixed message and are logged. |
 
@@ -50,7 +52,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
   definitions: { [protocolId]: { name, revision, phases } },  // every protocol reachable through subprotocol steps, root included
   status: "active"|"done", completedAt, conductorSessionId /* root only; null on child runs */,
   project, worktree, parent: {runId, stepId}|null, createdAt, createdBy: Actor,
-  steps: { [stepId]: { status, submission, signoff, trail,
+  steps: { [stepId]: { status, submission, signoff, trail, trailDropped? /* entries trimmed by appendTrail */,
                        items? /* checklist */, attestations? /* quorum */, check? /* command */, childRunId? /* subprotocol */ } } }
 ```
 
@@ -59,7 +61,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 
 ### Outbox message
 
-`{id, runId, stepId, text, folded, createdAt, attempts, lastError, nextAttemptAt}`. At most one per run: `enqueue` replaces a pending message of the same run and sets `folded` to the number of messages it has absorbed (the wire text says so). `nextAttemptAt` is epoch ms; 0 means now.
+`{id, runId, stepId, text, folded, createdAt, attempts, lastError, nextAttemptAt}`. At most one pending message per run, plus at most one being sent (see Notifier lifecycle). `folded` counts the messages it has absorbed (the wire text says so). `nextAttemptAt` is epoch ms; 0 means now.
 
 ## Locking and transactions
 
@@ -75,7 +77,8 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 
 - Each operation checks its refusals in the order listed in [protocol.md](protocol.md), then applies its transition.
 - `gateBegin` (an open step in a locked phase) and `gateComplete` (phase unlocked and every dependency done) are the only gate checks.
-- `complete(st, submission, actor, event)` is the only path into `done`. It records `signoff = submission + acceptedBy/At` and appends the trail entry.
+- `complete(st, submission, actor, event)` is the only path into `done`. It records `signoff = submission + acceptedBy/At` and appends the trail entry (a summary).
+- Every trail write goes through `appendTrail`, so a run file's growth is bounded per step by `TRAIL_MAX_ENTRIES` summarized entries plus the current full submission or sign-off (`tests/bounds.test.mjs` loops the worker-only quorum cycle and the HTTP signoff/reopen cycle and pins the bound).
 - `settle(tx, run)` runs after every step mutation:
   1. Loop to a fixed point. A quorum step that is `proof-submitted` with `quorumTally(...).met`, or a subprotocol step whose child run is done, completes if `canComplete` (phase unlocked and dependencies done). Its actor is `PLUGIN`.
   2. Recompute `status` and `completedAt`.
@@ -98,18 +101,19 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 4. **Wait:**
    - MCP callers wait up to `checkWaitMs` (`CHECK_WAIT_MS`). The timer callback clears `ctx.awaiting` synchronously. A record that finds `awaiting` false enqueues the message; one that finds it true resolves the race first.
    - HTTP passes `wait: 0`, so its result is always messaged.
-5. **Recovery:** `store.load()` turns any `running` check into `failed` / `INTERRUPTED` with a `check-finished` entry. This is idempotent.
+5. **Recovery:** `store.load()` runs `dropOutputTails` on the step's trail, then turns any `running` check into `failed` / `INTERRUPTED` with a `check-finished` entry. This is idempotent.
 
 ## Notifier lifecycle
 
-- `enqueue(runId, stepId, text)` appends to the outbox (inside the caller's lock). `kick()` starts a delivery pass. Passes never overlap: a kick during a pass schedules one more pass.
+- `enqueue(runId, stepId, text)` (inside the caller's lock) coalesces: it replaces the run's pending message, unless that message is in flight (`inFlightId`, set for the duration of `sendPrompt`). The replacement gets `folded + 1` and inherits `attempts`, `lastError` and `nextAttemptAt`. With no pending message, or only an in-flight one, it adds a new message with `folded` 0.
+- `kick()` starts a delivery pass. Passes never overlap: a kick during a pass schedules one more pass.
 - Each pass handles every message in turn:
   - The run is gone → drop the message.
   - The run tree has no conductor → skip, without counting an attempt, and arm a timer for its expiry; past `NOTIFY_UNASSIGNED_TTL_MS` since `createdAt` → remove it with a `notify-failed` trail entry.
   - `nextAttemptAt` is in the future → arm a retry timer.
   - Otherwise → `cc.sendPrompt(root.conductorSessionId, text)`:
     - delivered → remove the message;
-    - refused or unreachable → `attempts+1`, `lastError`, `nextAttemptAt = now + NOTIFY_RETRY_MS`, and arm the timer;
+    - refused or unreachable → `attempts+1`, `lastError`, `nextAttemptAt = now + NOTIFY_RETRY_MS`, and arm the timer. If an update for the run was queued during the send, the failed message is folded into it (`folded` summed, the higher `attempts` kept), so one message per run stays pending;
     - at `NOTIFY_MAX_ATTEMPTS` → remove the message and append a `notify-failed` trail entry (with a `change` event).
 - Kick triggers:
   - `start()` (server boot);

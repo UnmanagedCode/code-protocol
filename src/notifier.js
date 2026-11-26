@@ -1,15 +1,20 @@
 import { newMessageId } from './ids.js';
 import { NOTIFY_MAX_ATTEMPTS, NOTIFY_RETRY_MS, NOTIFY_UNASSIGNED_TTL_MS } from './limits.js';
 import { withLock } from './mutex.js';
+import { appendTrail } from './trail.js';
 
 // Persisted outbox of messages to a run tree's assigned conductor, delivered
 // through cc's send_prompt. The target is resolved at send time, so a message
 // queued while a run has no conductor goes to whoever claims it. A busy conductor
 // receives it as a mid-turn steer.
 //
-// At most one message per run is pending: a newer one replaces it and counts it
-// in `folded`. A message that waits NOTIFY_UNASSIGNED_TTL_MS for a conductor is
-// dropped like an undeliverable one.
+// At most one message per run is pending: a newer one replaces it, counts it in
+// `folded` and inherits its retry state (attempts, lastError, nextAttemptAt), so
+// a run that keeps producing updates while sends fail still reaches
+// NOTIFY_MAX_ATTEMPTS. A message being sent is never replaced: an update during
+// the send queues a separate message, and if the send fails the in-flight
+// message is folded into it. A message that waits NOTIFY_UNASSIGNED_TTL_MS for a
+// conductor is dropped like an undeliverable one.
 //
 // Message: {id, runId, stepId, text, folded, createdAt, attempts, lastError, nextAttemptAt}.
 export function createNotifier({ store, cc, now = Date.now, schedule = defaultSchedule, emit = () => {}, log = console }) {
@@ -17,6 +22,7 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
   let flushing = null;
   let again = false;
   let armedFor = Infinity; // due time (now() ms) of the earliest armed timer
+  let inFlightId = null; // id of the message whose send is in progress
 
   const rootOf = (run) => {
     let r = run;
@@ -27,10 +33,12 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
 
   // Called inside the caller's store lock.
   function enqueue(runId, stepId, text) {
-    const pending = store.outbox().find((m) => m.runId === runId);
-    const folded = pending ? pending.folded + 1 : 0;
-    const msg = { id: newMessageId(), runId, stepId, text, folded, createdAt: new Date(now()).toISOString(), attempts: 0, lastError: null, nextAttemptAt: 0 };
-    store.putOutbox([...store.outbox().filter((m) => m.runId !== runId), msg]);
+    const pending = store.outbox().find((m) => m.runId === runId && m.id !== inFlightId);
+    const msg = {
+      id: newMessageId(), runId, stepId, text, folded: pending ? pending.folded + 1 : 0, createdAt: new Date(now()).toISOString(),
+      attempts: pending?.attempts ?? 0, lastError: pending?.lastError ?? null, nextAttemptAt: pending?.nextAttemptAt ?? 0,
+    };
+    store.putOutbox([...store.outbox().filter((m) => m.id !== pending?.id), msg]);
   }
 
   const wireText = (m) => (m.folded > 0
@@ -72,23 +80,32 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
       }
       const wait = msg.nextAttemptAt - now();
       if (wait > 0) { arm(wait); continue; }
-      const res = await cc.sendPrompt(target, wireText(msg));
+      inFlightId = msg.id;
+      let res;
+      try { res = await cc.sendPrompt(target, wireText(msg)); } finally { inFlightId = null; }
       await lock(() => {
         const current = store.outbox().find((m) => m.id === msg.id);
         if (!current) return;
+        const others = store.outbox().filter((m) => m.id !== msg.id);
         if (res.delivered) {
-          store.putOutbox(store.outbox().filter((m) => m.id !== msg.id));
+          store.putOutbox(others);
           return;
         }
         const lastError = `${res.code}${res.reason ? `: ${res.reason}` : ''}`;
         const attempts = current.attempts + 1;
-        if (attempts >= NOTIFY_MAX_ATTEMPTS) {
-          store.putOutbox(store.outbox().filter((m) => m.id !== msg.id));
-          recordDrop(msg, attempts, lastError);
-          log.warn(`code-protocol: dropped message ${msg.id} for run ${msg.runId} after ${attempts} attempts: ${lastError}`);
+        // A newer message for the run arrived during the send: it absorbs this one.
+        const newer = others.find((m) => m.runId === msg.runId);
+        const kept = newer
+          ? { ...newer, folded: newer.folded + current.folded + 1, attempts: Math.max(attempts, newer.attempts), lastError, nextAttemptAt: now() + NOTIFY_RETRY_MS }
+          : { ...current, attempts, lastError, nextAttemptAt: now() + NOTIFY_RETRY_MS };
+        const rest = others.filter((m) => m.id !== kept.id);
+        if (kept.attempts >= NOTIFY_MAX_ATTEMPTS) {
+          store.putOutbox(rest);
+          recordDrop(kept, kept.attempts, lastError);
+          log.warn(`code-protocol: dropped message ${kept.id} for run ${kept.runId} after ${kept.attempts} attempts: ${lastError}`);
           return;
         }
-        store.putOutbox(store.outbox().map((m) => (m.id === msg.id ? { ...m, attempts, lastError, nextAttemptAt: now() + NOTIFY_RETRY_MS } : m)));
+        store.putOutbox([...rest, kept]);
         arm(NOTIFY_RETRY_MS);
       });
     }
@@ -99,7 +116,7 @@ export function createNotifier({ store, cc, now = Date.now, schedule = defaultSc
     const run = store.getRun(msg.runId);
     if (!run || !msg.stepId || !run.steps[msg.stepId]) return;
     const copy = structuredClone(run);
-    copy.steps[msg.stepId].trail.push({
+    appendTrail(copy.steps[msg.stepId], {
       at: new Date(now()).toISOString(), actor: { kind: 'plugin', sessionId: null }, event: 'notify-failed',
       text: wireText(msg), attempts, lastError,
     });

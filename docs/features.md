@@ -69,7 +69,7 @@ The wire contract (arguments, results, refusal codes) is in [protocol.md](protoc
   - The path is resolved on the target system with every symlink followed; it must stay inside the project/worktree root and be a regular file (`ARTIFACT_UNREADABLE` otherwise, with the reason).
   - With `lines` (`"N"` or `"A-B"`), the referenced lines are snapshotted onto the submission, so accepted evidence stays readable after the file changes.
   - There is no commit pinning. To record a sha, write it in the proof text.
-- **Content artifact** `{content, label?}`: the text is stored on the step. One submission's content artifacts share a total budget (`CONTENT_ARTIFACTS_TOTAL_MAX_CHARS`).
+- **Content artifact** `{content, label?}`: the text is stored on the step. One submission's stored artifact text, content artifacts and line snapshots together, shares a budget (`ARTIFACT_TEXT_TOTAL_MAX_CHARS`).
 - Target of a file artifact:
   - If the artifact names a project, that project is used, and only the worktree the artifact names (none if it names none).
   - Otherwise the run's project and worktree are used.
@@ -99,9 +99,9 @@ The plugin messages the run tree's assigned conductor through cc's `send_prompt`
 Rules for these messages:
 
 - They never include proof text.
-- Titles are flattened before they are embedded: control characters and newlines become spaces, whitespace collapses, `"` becomes `'`, `[`/`]` become `(`/`)`, and each title is cut to `MESSAGE_TITLE_MAX_CHARS` (`messageTitle` in `src/engine.js`). A title cannot break out of its quotes or pose as a second `[code-protocol]` message.
+- Titles are flattened before they are embedded: invisible format characters (bidi overrides, zero-width characters, BOM) are removed, control characters, newlines and U+2028/U+2029 become spaces, whitespace collapses, `"`/`＂` become `'`, `[`/`［` and `]`/`］` become `(` and `)`, and each title is cut to `MESSAGE_TITLE_MAX_CHARS` code points without splitting a character (`messageTitle` in `src/sanitize.js`). A title cannot break out of its quotes or pose as a second `[code-protocol]` message.
 - Messages are persisted in an outbox and survive restarts.
-- At most one message per run is pending. A newer message replaces it and adds `(N earlier code-protocol updates on this run were folded into this message.)`.
+- At most one message per run is pending. A newer message replaces it, inherits its retry count, and adds `(N earlier code-protocol updates on this run were folded into this message.)`. A message already being sent is never replaced: an update during the send is queued on its own and, if that send fails, absorbs the failed message.
 - If the run has no conductor, the message waits without using up attempts. It is delivered when someone claims or assigns the run. After `NOTIFY_UNASSIGNED_TTL_MS` without a conductor it is dropped, with a `notify-failed` entry in the step's trail.
 - A refused send is retried every `NOTIFY_RETRY_MS`. After `NOTIFY_MAX_ATTEMPTS` it is dropped, with a `notify-failed` entry in the step's trail.
 - `conductorSessionId` is not checked against live sessions; a message to an id that is not a live session fails and is retried like any refused send.
@@ -121,7 +121,12 @@ code-protocol__reopen_step {runId, stepId: "impl", reason: "regression"}
 code-protocol__get_run {runId, stepId: "impl"}              # full proof trail of one step
 ```
 
-Text replies have control characters (ANSI escapes included) removed, keeping newline and tab, so stored proof or command output cannot drive the reader's terminal. json replies return stored text unchanged.
+Text replies, and refusal messages in either format, have control characters (ANSI escapes included), invisible Unicode format characters and line/paragraph separators removed, keeping newline and tab, so stored proof, command output or a crafted id cannot drive the reader's terminal or hide text. json success replies return stored text unchanged.
+
+## Trails
+
+- A step's trail holds its latest `TRAIL_MAX_ENTRIES` entries; older ones are dropped and counted in `trailDropped`.
+- The full proof and artifacts of a submission live only on the step's current pending `submission` or `signoff` (or the checklist item's). Trail entries carry a summary: a proof preview, the proof length, and the artifact count, kinds, paths and sizes. Rejected, auto-rejected and reopened proof is therefore kept in the trail as a summary only.
 
 ## Plugin page
 

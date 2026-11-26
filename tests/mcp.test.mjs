@@ -133,3 +133,35 @@ test('an unexpected throw is INTERNAL with a fixed message; the detail goes to t
   assert.doesNotMatch(r.body.error, /secret detail/);
   assert.match(String(logged[0][1]), /secret detail/);
 });
+
+test('refusal messages and details strings are terminal-safe in both formats: an ESC or bidi override in a runId or artifact project never reaches the caller', async () => {
+  const { h, mcp, call } = await setup();
+  const ESC = String.fromCharCode(0x1b);
+  const RLO = String.fromCharCode(0x202e);
+  const badRun = `${ESC}[31mr-${RLO}x`;
+  for (const format of ['json', 'text']) {
+    const r = await mcp.handle({ tool: 'get_run', arguments: { runId: badRun }, caller: CONDUCTOR, format });
+    assert.equal(r.body.code, 'RUN_UNKNOWN');
+    assert.ok(!r.body.error.includes(ESC) && !r.body.error.includes(RLO), format);
+    assert.match(r.body.error, /\[31mr-x/);
+  }
+  const p = await h.engine.createProtocol(protocolBody([phase('one', [step('a')])]));
+  const { structured: { run } } = await call('start_run', { protocolId: p.id, project: 'demo' });
+  const forbidden = await call('submit_proof', { runId: run.id, stepId: 'a', proof: 'x', artifacts: [{ path: 'f', project: `ot${ESC}her` }] }, WORKER_A);
+  assert.equal(forbidden.code, 'ARTIFACT_TARGET_FORBIDDEN');
+  assert.equal(forbidden.details.project, 'other');
+  assert.ok(!forbidden.error.includes(ESC));
+});
+
+test('text mutation lines carry the documented check and child-run suffixes', async () => {
+  const { h, call } = await setup();
+  h.cc.setExec(() => ({ status: 200, json: { exitCode: 3, stdout: '', stderr: '', durationMs: 1 } }));
+  const child = await h.engine.createProtocol(protocolBody([phase('x', [step('inner')])], 'Child'));
+  const p = await h.engine.createProtocol(protocolBody([phase('one', [step('t', 'command', { command: { shell: 'false' } }), step('s', 'subprotocol', { protocolId: child.id })])]));
+  const { structured: { run } } = await call('start_run', { protocolId: p.id, project: 'demo' });
+  const check = await call('run_check', { runId: run.id, stepId: 't' }, WORKER_A, 'text');
+  assert.equal(check.text, 'step t: in-progress · check failed (exit 3) · run active (0/2 steps)');
+  const started = await call('start_step', { runId: run.id, stepId: 's' }, WORKER_A, 'text');
+  const childRunId = h.engine.getRun(run.id).steps.s.childRunId;
+  assert.equal(started.text, `step s: in-progress · child run ${childRunId} · run active (0/2 steps)`);
+});

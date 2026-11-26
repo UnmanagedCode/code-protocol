@@ -6,6 +6,8 @@ import { HUMAN, PLUGIN, actorRecord, isAssigned, requireConductor, requireSessio
 import * as L from './limits.js';
 import { withLock } from './mutex.js';
 import { commandTimeout, executeCheck, resolveCommandTarget } from './runner.js';
+import { messageTitle } from './sanitize.js';
+import { appendTrail, dropOutputTails } from './trail.js';
 import { subprotocolRefs, validateProtocol } from './validate.js';
 
 // Every operation on protocols and runs. Mutations run inside the store lock on a
@@ -17,29 +19,6 @@ import { subprotocolRefs, validateProtocol } from './validate.js';
 
 const refuse = (code, message, details) => { throw new CodedError(code, message, details); };
 
-// A title embedded in a conductor message: one line, no control characters, no
-// quotes or brackets that could pose as message structure, capped.
-export function messageTitle(s) {
-  const flat = String(s)
-    .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ')
-    .replace(/"/g, "'")
-    .replace(/\[/g, '(')
-    .replace(/\]/g, ')')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return flat.length > L.MESSAGE_TITLE_MAX_CHARS ? `${flat.slice(0, L.MESSAGE_TITLE_MAX_CHARS - 1)}…` : flat;
-}
-
-// Only the latest CheckResult of a step keeps its output tails: every check
-// already in the trail (check-finished, and a pass's signoff copied into done /
-// reopened entries) keeps exit code, code, timing and byte counts only.
-function dropOutputTails(trailEntries) {
-  const strip = (c) => (c && (c.stdoutTail !== null || c.stderrTail !== null) ? { ...c, stdoutTail: null, stderrTail: null } : c);
-  for (const e of trailEntries) {
-    if (e.check) e.check = strip(e.check);
-    for (const k of ['submission', 'signoff']) if (e[k]?.check) e[k] = { ...e[k], check: strip(e[k].check) };
-  }
-}
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // ---- argument checks (INVALID_ARGUMENT) ----
@@ -162,7 +141,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
   };
   const canComplete = (run, phase, def) => !G.phaseLocked(run, phase) && G.depsDone(run, def);
 
-  const trail = (st, actor, event, payload = {}) => st.trail.push({ at: iso(), actor: actorRecord(actor), event, ...payload });
+  const trail = (st, actor, event, payload = {}) => appendTrail(st, { at: iso(), actor: actorRecord(actor), event, ...payload });
   function markStarted(st, actor) {
     if (st.status !== 'open') return;
     st.status = 'in-progress';

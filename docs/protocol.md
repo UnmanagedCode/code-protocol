@@ -42,13 +42,13 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
 - **text format** (the default) answers `{text}`:
   - list tools: one line per row;
   - `get_run`: a header, then `## <phase> [status]` and one `[status] <stepId> — <title> (<type>)` line per step, with hints. Proof previews are cut to `TEXT_PROOF_PREVIEW_CHARS`;
-  - `get_run` with `stepId`: the full trail, proof printed in full;
+  - `get_run` with `stepId`: the current pending proof or sign-off printed in full, then the trail (entries carry summaries, see below);
   - step mutations: `step <id>: <status>[ · check <check status>[ (exit <n>|<code>)]][ · child run <runId>] · run <run status> (<done>/<total> steps)`. The check part appears on command steps that have a check, and the child-run part on sub-protocol steps that have started one;
-  - every text reply has C0/C1 control characters removed (ANSI escapes included), keeping newline and tab (`terminalSafe` in `src/views.js`). json replies carry the stored strings unchanged.
+  - every text reply has C0/C1 control characters (ANSI escapes included), Unicode format controls (category Cf: bidi overrides, zero-width characters, BOM) and U+2028/U+2029 removed, keeping newline and tab (`terminalSafe` in `src/sanitize.js`). json success replies carry the stored strings unchanged.
 - **Errors:**
   - A missing `tool` or a bad `format` → HTTP 400 `{error}`.
   - An unknown tool → 200 `{error, code:"TOOL_UNKNOWN"}`.
-  - A refusal → 200 `{error, code, details?}`.
+  - A refusal → 200 `{error, code, details?}`. Refusals embed caller input (ids, paths, names), so `error` and every string in `details` pass through `terminalSafe` in both formats; the HTTP API's refusal bodies do the same.
   - An unexpected failure → 200 `{error, code:"INTERNAL"}`.
 
 ### Refusal order per operation
@@ -87,9 +87,14 @@ Built in `src/views.js` and shared by MCP and HTTP.
   - quorum: `quorum:{required, of, approvals, objections}`, `attestations:[{actor, verdict, note, at}]`;
   - command: `check` (CheckResult or null);
   - subprotocol: `childRunId`.
-- `StepDetail = StepView + {trail}`.
+- `StepDetail = StepView + {trail, trailDropped}`. A trail keeps the latest `TRAIL_MAX_ENTRIES` entries; `trailDropped` counts the older ones removed.
 - `status`: `locked` (derived), `open`, `in-progress`, `proof-submitted` or `done`.
-- `Submission = {proof, artifacts:[ArtifactRecord], submittedBy: Actor, submittedAt, acceptedBy?, acceptedAt?}`. A command pass adds `check`.
+- `Submission = {proof, artifacts:[ArtifactRecord], submittedBy: Actor, submittedAt, acceptedBy?, acceptedAt?}`. A command pass adds `check`. Full submissions exist only on a step's (or checklist item's) current `submission` and `signoff`.
+- `SubmissionSummary` (`submissionSummary` in `src/trail.js`) is what trail entries carry instead:
+  - `{proofPreview, proofChars, artifactCount, artifacts, submittedBy, submittedAt, acceptedBy?, acceptedAt?, check?}`;
+  - `proofPreview` is the first `TRAIL_PREVIEW_CHARS` code points of the proof;
+  - `artifacts` lists the first `TRAIL_SUMMARY_ARTIFACTS`: `{kind:"file", project, worktree, path, lines, snapshotChars}` or `{kind:"content", label, chars}` (path and label cut to `TRAIL_PREVIEW_CHARS`);
+  - `check` has its output tails set to `null`.
 - `ArtifactRecord`:
   - `{kind:"file", project, worktree, path, lines:{start,end}|null, snapshot:{text, truncated, capturedAt}|null}`;
   - `{kind:"content", label, text}`.
@@ -97,7 +102,7 @@ Built in `src/views.js` and shared by MCP and HTTP.
   - fields: `{status: running|passed|failed, command, target:{project, worktree}, startedAt, startedBy, finishedAt, exitCode, code, error, durationMs, stdoutTail, stderrTail, stdoutBytes, stderrBytes, truncated:{stdout, stderr}}`;
   - `code` is null, `EXEC_TIMEOUT`, `EXEC_OUTPUT_TOO_LARGE`, `EXEC_NO_EXIT_CODE` (cc answered 200 without an integer exit code: the process died on a signal), `INTERRUPTED`, `CONDUCTOR_UNAVAILABLE`, or any other cc refusal code (for example `PROJECT_UNKNOWN`);
   - only a step's latest CheckResult keeps its output. Every earlier check in the trail (`check-finished`, and a pass's copy inside `done` / `reopened` entries) has `stdoutTail` and `stderrTail` set to `null`; its exit code, code, timing and byte counts stay.
-- `TrailEntry = {at, actor, event, itemId?, …}`. The events:
+- `TrailEntry = {at, actor, event, itemId?, …}`. `submission` and `signoff` payloads are `SubmissionSummary`s. The events:
 
 | Event | Payload |
 |---|---|
@@ -105,7 +110,7 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | `submitted`, `accepted`, `signed-off`, `done` | `submission` |
 | `rejected` | `reason`, `submission` |
 | `attested` | `verdict`, `note` (at most `quorum.of` per submission) |
-| `quorum-failed` | `reason`, `submission`, `attestations` |
+| `quorum-failed` | `reason`, `submission`, `attestations` (`[{actor, verdict, at}]`, notes are in the `attested` entries) |
 | `check-started` | `command`, `target` |
 | `check-finished` | `check` |
 | `reopened` | `reason`, `cascadeFrom?`, `signoff` (or `submission` for an item) |
@@ -114,7 +119,7 @@ Built in `src/views.js` and shared by MCP and HTTP.
 
 ## HTTP API
 
-- JSON in and out under `/api`. The body limit is `HTTP_BODY_MAX_BYTES`; a larger body is 413.
+- JSON in and out under `/api`. The body limit is `HTTP_BODY_MAX_BYTES`; a larger body is 413 `PAYLOAD_TOO_LARGE`.
 - Success: 200; 201 on create, 202 on check start, 204 on delete.
 - Refusal: `{error, code, details?}` with the status from the table below.
 - A malformed JSON body → 400 `INVALID_ARGUMENT`. An unknown `/api` route → 404 `NOT_FOUND`.
@@ -156,6 +161,7 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | Status | Codes |
 |---|---|
 | 400 | `INVALID_ARGUMENT`, `DEFINITION_INVALID`, `ARTIFACT_INVALID`, `ARTIFACTS_REQUIRED` |
+| 413 | `PAYLOAD_TOO_LARGE` |
 | 403 | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `NOT_ASSIGNED_CONDUCTOR`, `NOT_WORKER`, `HUMAN_ONLY`, `SUBMITTER_CANNOT_ATTEST`, `ARTIFACT_TARGET_FORBIDDEN` (details `{index, project, worktree}`) |
 | 404 | `PROTOCOL_UNKNOWN`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `ITEM_UNKNOWN` |
 | 409 | `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `INVALID_TRANSITION`, `NO_PENDING_PROOF`, `ALREADY_ATTESTED`, `QUORUM_CLOSED`, `CHECKLIST_INCOMPLETE`, `CHECK_RUNNING`, `WRONG_STEP_TYPE`, `DERIVED_STEP`, `ASSIGNED_ELSEWHERE`, `REVISION_CONFLICT`, `PROTOCOL_IN_USE`, `CHILD_RUN`, `TARGET_MISSING` |
@@ -218,7 +224,8 @@ A failed validation → `DEFINITION_INVALID` with `details.errors:[{path, code, 
   - `path` is relative to the project or worktree: no leading `/`, no `\`, no NUL, no `..` segment, ≤ `PATH_MAX_CHARS`;
   - `lines` is `"N"` or `"A-B"` with 1 ≤ A ≤ B, safe integers, and at most `SNAPSHOT_MAX_LINES` lines;
   - `project`/`worktree` other than the run's target are allowed only for the assigned conductor and humans (`ARTIFACT_TARGET_FORBIDDEN`).
-- `{content, label?}`: `content` is non-empty and ≤ `CONTENT_ARTIFACT_MAX_CHARS`; all content artifacts of one submission total ≤ `CONTENT_ARTIFACTS_TOTAL_MAX_CHARS`.
+- `{content, label?}`: `content` is non-empty and ≤ `CONTENT_ARTIFACT_MAX_CHARS`.
+- The stored artifact text of one submission, content artifacts plus line snapshots, totals ≤ `ARTIFACT_TEXT_TOTAL_MAX_CHARS`. Content is checked before any read; a snapshot that crosses the budget is refused `ARTIFACT_INVALID` at its index.
 
 Anything else → `ARTIFACT_INVALID` (details `{index, message}`).
 
@@ -228,7 +235,7 @@ Every file artifact is verified on the target system through cc exec, never with
 - the script resolves the root (`pwd -P`) and the path (`realpath -m`, following every symlink), and refuses unless the resolved path lies under the resolved root and is a readable regular file;
 - with `lines` it prints them with `sed -n A,Bp`.
 
-The target system needs a POSIX `sh` and a `realpath` that supports `-m` (GNU coreutils).
+The target system needs a POSIX `sh` and a `realpath` that supports `-m` (GNU coreutils). Containment is realpath-based: a hard link inside the root to a file outside it, and a file swapped between the check and the read, are not detected (README → Known limitations).
 
 A refusal is `ARTIFACT_UNREADABLE` with `details.reason`:
 
@@ -238,6 +245,7 @@ A refusal is `ARTIFACT_UNREADABLE` with `details.reason`:
 | `not a regular file (missing, a directory or a special file)` | nothing there, or not a file |
 | `the file is not readable` | no read permission |
 | `the target root cannot be resolved` / `the path cannot be resolved` / `the file cannot be read` | the script failed at that stage |
+| `the read ended without an exit code (killed by a signal)` | cc answered 200 without an integer exit code |
 | `<cc code>: <cc error>` | cc refused the exec (for example `PROJECT_UNKNOWN`); `details.code` is the cc code |
 
 An empty line range (past the end of the file) is also `ARTIFACT_UNREADABLE`. A line snapshot is clipped to `SNAPSHOT_MAX_BYTES` (`truncated:true`).

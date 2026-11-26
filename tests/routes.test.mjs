@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HTTP_STATUS } from '../src/errors.js';
+import { HTTP_BODY_MAX_BYTES } from '../src/limits.js';
 import { ANON, CONDUCTOR, OTHER_CONDUCTOR, WORKER_A, WORKER_B, WORKER_C, actor, api, cleanup, makeEngine, phase, protocolBody, startServer, step } from './_helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -141,6 +142,7 @@ test('every refusal code is driven through the HTTP API or POST /api/mcp, and ea
 
   // HTTP-reachable refusals.
   viaHttp(await call('PATCH', `/runs/${runId}`, { colour: 'red' }), 'INVALID_ARGUMENT');
+  viaHttp(await call('POST', '/protocols', { name: 'x'.repeat(HTTP_BODY_MAX_BYTES) }), 'PAYLOAD_TOO_LARGE');
   viaHttp(await call('POST', '/protocols', { name: '', phases: [] }), 'DEFINITION_INVALID');
   viaHttp(await call('POST', st('ok', 'signoff'), { proof: 'x', artifacts: [{ path: '/abs' }] }), 'ARTIFACT_INVALID');
   viaHttp(await call('POST', st('ok', 'signoff'), { proof: 'x' }), 'ARTIFACTS_REQUIRED');
@@ -200,6 +202,29 @@ test('every refusal code is driven through the HTTP API or POST /api/mcp, and ea
   viaHttp(await call('GET', '/conductors'), 'CONDUCTOR_UNAVAILABLE');
 
   assert.deepEqual([...seen].sort(), Object.keys(HTTP_STATUS).sort(), 'every refusal code was driven');
+});
+
+test('a body just over HTTP_BODY_MAX_BYTES is 413 PAYLOAD_TOO_LARGE; one just under is parsed', async () => {
+  const { s } = await setup();
+  const send = (bytes) => {
+    const body = `{"name":"${'x'.repeat(bytes - '{"name":""}'.length)}"}`;
+    assert.equal(Buffer.byteLength(body), bytes);
+    return fetch(`${s.url}/api/protocols`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  };
+  const over = await send(HTTP_BODY_MAX_BYTES + 1);
+  assert.equal(over.status, 413);
+  assert.equal((await over.json()).code, 'PAYLOAD_TOO_LARGE');
+  const under = await send(HTTP_BODY_MAX_BYTES);
+  assert.equal(under.status, 400, 'parsed, then refused by validation');
+  assert.equal((await under.json()).code, 'DEFINITION_INVALID');
+});
+
+test('an HTTP refusal message is terminal-safe: an ESC in a run id never reaches the caller', async () => {
+  const { call } = await setup();
+  const r = await call('GET', '/runs/%1B%5B31mr-x');
+  assert.equal(r.json.code, 'RUN_UNKNOWN');
+  assert.ok(!r.json.error.includes(String.fromCharCode(0x1b)));
+  assert.match(r.json.error, /\[31mr-x/);
 });
 
 test('a malformed JSON body is 400 INVALID_ARGUMENT', async () => {

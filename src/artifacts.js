@@ -63,8 +63,8 @@ export function parseArtifacts(input) {
         throw invalid(index, `content must be a non-empty string of at most ${L.CONTENT_ARTIFACT_MAX_CHARS} characters`);
       }
       contentChars += a.content.length;
-      if (contentChars > L.CONTENT_ARTIFACTS_TOTAL_MAX_CHARS) {
-        throw invalid(index, `content artifacts of one submission total at most ${L.CONTENT_ARTIFACTS_TOTAL_MAX_CHARS} characters`);
+      if (contentChars > L.ARTIFACT_TEXT_TOTAL_MAX_CHARS) {
+        throw invalid(index, `the artifact text of one submission (content and line snapshots) totals at most ${L.ARTIFACT_TEXT_TOTAL_MAX_CHARS} characters`);
       }
       if (a.label !== undefined && a.label !== null && (typeof a.label !== 'string' || a.label.length > L.TITLE_MAX_CHARS)) {
         throw invalid(index, `label must be a string of at most ${L.TITLE_MAX_CHARS} characters`);
@@ -123,9 +123,12 @@ function clip(text) {
 }
 
 // Verifies every file artifact through cc exec and snapshots line ranges.
-// Throws ARTIFACT_UNREADABLE on the first one that cannot be read.
+// Throws ARTIFACT_UNREADABLE on the first one that cannot be read, and
+// ARTIFACT_INVALID when snapshots push the submission's artifact text (content
+// plus snapshots) past ARTIFACT_TEXT_TOTAL_MAX_CHARS.
 export async function readArtifacts(cc, resolved, nowIso) {
   const out = [];
+  let textChars = resolved.reduce((n, a) => n + (a.kind === 'content' ? a.text.length : 0), 0);
   for (const [index, a] of resolved.entries()) {
     if (a.kind !== 'file') { out.push(a); continue; }
     const argv = ['sh', '-c', READ_SCRIPT, 'sh', a.path, ...(a.lines ? [String(a.lines.start), String(a.lines.end)] : ['', ''])];
@@ -137,7 +140,8 @@ export async function readArtifacts(cc, resolved, nowIso) {
     }
     const j = r.json ?? {};
     if (r.status !== 200 || j.exitCode !== 0) {
-      const why = r.status === 200 ? (READ_REASONS[j.exitCode] ?? `the read exited ${j.exitCode}`) : `${j.code ?? `HTTP ${r.status}`}: ${j.error ?? 'cc refused'}`;
+      const why = r.status !== 200 ? `${j.code ?? `HTTP ${r.status}`}: ${j.error ?? 'cc refused'}`
+        : READ_REASONS[j.exitCode] ?? (Number.isInteger(j.exitCode) ? `the read exited ${j.exitCode}` : 'the read ended without an exit code (killed by a signal)');
       throw new CodedError('ARTIFACT_UNREADABLE', `artifacts[${index}]: cannot read '${a.path}': ${why}`, { index, path: a.path, reason: why, ...(r.status === 200 ? {} : { code: j.code ?? null }) });
     }
     let snapshot = null;
@@ -145,6 +149,10 @@ export async function readArtifacts(cc, resolved, nowIso) {
       const text = typeof j.stdout === 'string' ? j.stdout : '';
       if (text === '') throw new CodedError('ARTIFACT_UNREADABLE', `artifacts[${index}]: lines ${a.lines.start}-${a.lines.end} of '${a.path}' are empty or past the end of the file`, { index, path: a.path });
       snapshot = { ...clip(text), capturedAt: nowIso() };
+      textChars += snapshot.text.length;
+      if (textChars > L.ARTIFACT_TEXT_TOTAL_MAX_CHARS) {
+        throw invalid(index, `the artifact text of one submission (content and line snapshots) totals at most ${L.ARTIFACT_TEXT_TOTAL_MAX_CHARS} characters`);
+      }
     }
     out.push({ kind: 'file', project: a.project, worktree: a.worktree, path: a.path, lines: a.lines, snapshot });
   }
