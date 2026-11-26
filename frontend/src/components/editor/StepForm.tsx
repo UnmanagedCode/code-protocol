@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Trash2Icon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,6 +33,9 @@ export function StepForm({ draft, pi, si, errors, selfId, onChange }: {
   const f = (name: string) => errors.forField(pi, si, name);
   const other = errors.forStepExcept(pi, si, FIELD_PATHS);
   const others = phase.steps.filter((s) => s.id !== step.id);
+  // The id field keeps what is typed; a blank or taken id is not committed, and the field snaps back on blur.
+  const [idText, setIdText] = useState(step.id);
+  useEffect(() => setIdText(step.id), [step.id]);
   return (
     <form className="grid gap-4" aria-label={`Step: ${step.title}`} onSubmit={(e) => e.preventDefault()}>
       {other.length > 0 && <ul className="list-disc pl-4 text-xs text-destructive">{other.map((m, i) => <li key={i}>{m}</li>)}</ul>}
@@ -40,7 +43,7 @@ export function StepForm({ draft, pi, si, errors, selfId, onChange }: {
         <Input id={`${uid}-title`} value={step.title} onChange={(e) => onChange(setStep(draft, pi, si, { title: e.target.value }))} />
       </Field>
       <Field label="Step id" htmlFor={`${uid}-id`} errors={f('id')} hint="Renaming updates every dependency on this step.">
-        <Input id={`${uid}-id`} className="font-mono text-xs" value={step.id} onChange={(e) => { const next = renameStepId(draft, pi, si, e.target.value); onChange(next, next.phases[pi]!.steps[si]!.id); }} />
+        <Input id={`${uid}-id`} className="font-mono text-xs" value={idText} onBlur={() => setIdText(step.id)} onChange={(e) => { setIdText(e.target.value); const next = renameStepId(draft, pi, si, e.target.value); if (next !== draft) onChange(next, next.phases[pi]!.steps[si]!.id); }} />
       </Field>
       <Field label="Definition of done" htmlFor={`${uid}-dod`} errors={f('dod')}>
         <Textarea id={`${uid}-dod`} value={step.dod} onChange={(e) => onChange(setStep(draft, pi, si, { dod: e.target.value }))} />

@@ -1,21 +1,21 @@
-import { useId, useLayoutEffect, useState, type RefObject } from 'react';
+import { useId, useLayoutEffect, useState } from 'react';
 import { arrowPaths, type ArrowPath, type CardBox } from '@/lib/arrows';
 import type { StepDef } from '@/lib/types';
 
 /**
  * The dependency arrows of one phase, drawn over its list container (the `relative` element whose right
  * gutter they bow into). Card boxes are measured relative to that container, so the svg's user space is
- * the container's pixels. SVG attributes only: the CSP allows no inline style. The textual equivalent is
+ * the container's pixels. The container is held in state (not a ref object): a child's layout effect runs
+ * before its parent's ref is attached, so a ref would be empty on the first mount. SVG attributes only: the CSP allows no inline style. The textual equivalent is
  * each card's "depends on" line.
  */
-export function DependencyArrows({ containerRef, steps }: { containerRef: RefObject<HTMLElement | null>; steps: StepDef[] }) {
+export function DependencyArrows({ container, steps }: { container: HTMLElement | null; steps: StepDef[] }) {
   const markerId = `arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const edges: [string, string][] = steps.flatMap((s) => s.dependsOn.map((d): [string, string] => [d, s.id]));
   const edgeKey = edges.map((e) => e.join('>')).join(',') + '|' + steps.map((s) => s.id).join(',');
   const [paths, setPaths] = useState<ArrowPath[]>([]);
 
   useLayoutEffect(() => {
-    const container = containerRef.current;
     if (!container) return;
     const measure = () => {
       const origin = container.getBoundingClientRect();
@@ -33,7 +33,7 @@ export function DependencyArrows({ containerRef, steps }: { containerRef: RefObj
     return () => ro.disconnect();
     // `edges` is derived from `steps`; edgeKey changes exactly when the edges or the cards do.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [containerRef, edgeKey]);
+  }, [container, edgeKey]);
 
   return (
     <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-visible text-muted-foreground">

@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useState } from 'react';
 import { ArrowLeftIcon, ArrowRightIcon, PlusIcon, Trash2Icon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,7 +16,7 @@ export function PhaseColumn({ draft, pi, selectedId, errors, onChange, onSelect 
   onSelect: (stepId: string) => void;
 }) {
   const phase = draft.phases[pi]!;
-  const listRef = useRef<HTMLDivElement>(null);
+  const [list, setList] = useState<HTMLDivElement | null>(null);
   const phaseErrors = errors.forPhase(pi);
   return (
     <section aria-label={`Phase: ${phase.title}`} data-phase-id={phase.id} className="flex w-72 shrink-0 flex-col gap-3 rounded-lg border bg-card p-3 text-card-foreground">
@@ -30,8 +30,8 @@ export function PhaseColumn({ draft, pi, selectedId, errors, onChange, onSelect 
         </div>
         {phaseErrors.map((m, i) => <p key={i} className="text-xs text-destructive">{m}</p>)}
       </div>
-      <div ref={listRef} className="relative flex flex-col gap-2 pr-8">
-        <DependencyArrows containerRef={listRef} steps={phase.steps} />
+      <div ref={setList} className="relative flex flex-col gap-2 pr-8">
+        <DependencyArrows container={list} steps={phase.steps} />
         {phase.steps.map((s, si) => (
           <StepCard
             key={s.id}
