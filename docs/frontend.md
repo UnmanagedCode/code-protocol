@@ -92,7 +92,7 @@ User content always renders as text: names, titles, descriptions, DoD, item text
 Enforced by:
 - `tests/frontendSafety.test.mjs`: source scan for raw-HTML sinks, `eval`, data-built `href`/`src`, any `<a>`, `style` by any route, `pushState`, `location.hash =`, `window.parent`, a `/api` literal, `fetch(` outside `lib/api.ts`, `new EventSource` outside `lib/sse.ts`, and style-injecting or markdown imports. Each rule proves itself on known-bad samples.
 - `frontend/src/security/renderAsText.test.tsx`: hostile payloads in every user string across the lists, the editor and every run panel; asserts no `img`, `script` or `a[href]`, nothing executed, payload present as text.
-- The harness fails on any CSP violation or console error.
+- The harness fails on any CSP violation, console error, page error, failed request or response of status 400 or above.
 
 ## CSP constraints
 
@@ -115,7 +115,7 @@ Enforced by:
 | `npm test` | `typecheck`, then `test:server`, then `test:ui` |
 | `npm run test:ui` | Vitest + happy-dom: `lib/*.test.ts` and component tests |
 | `npm run test:server` | `tests/run.mjs` (node:test): the backend plus `frontendSafety`, `frontendTheme`, `uiContract`, `dist` |
-| `npm run harness` | builds, then `harness/playwright/golden-path.mjs` |
+| `npm run harness` | builds, then `harness/playwright/guard-check.mjs`, then `harness/playwright/golden-path.mjs` |
 
 - Seams: `test/stubFetch.ts` (route table → `Response`), `test/fakeEventSource.ts`, `test/fakeResizeObserver.ts`; `test/setup.ts` resets the stream, route and history and polyfills `<dialog>` open/close. No test uses a real network or a long sleep.
 - `tests/uiContract.test.mjs` imports `frontend/src/lib/*.ts` and checks them against `src/validate.js` (step types, `artifactsRequired` per type, slug pattern, a draft built with every type validates, stored form round-trips).
@@ -123,7 +123,16 @@ Enforced by:
 
 ## Harness
 
-`npm run harness` needs `CC_PROJECTS_ROOT` (the shared code-playwright is resolved from `$CC_PROJECTS_ROOT/.plugins/code-playwright`). It boots `server.js` against the shared fake cc (`fakeCc()` in `tests/_helpers.mjs`) with `CONDUCTOR_PLUGIN_DATA_DIR` and `PROJECTS_ROOT` in a sandbox, and writes `harness/playwright/screenshots/NN-<name>.png` (git-ignored).
+`npm run harness` needs two env vars:
+- `CC_PROJECTS_ROOT`: the shared code-playwright is resolved from `$CC_PROJECTS_ROOT/.plugins/code-playwright`.
+- `CC_SOURCE_DIR`: the absolute path of a code-conductor checkout. Unset, or missing a source file, the harness exits 1 before launching Chromium.
+
+It boots `server.js` against the shared fake cc (`fakeCc()` in `tests/_helpers.mjs`) with `CONDUCTOR_PLUGIN_DATA_DIR` and `PROJECTS_ROOT` in a sandbox, and writes `harness/playwright/screenshots/NN-<name>.png` (git-ignored).
+
+The page loads through the fake cc, as in live cc, at `/plugins/code-protocol/` (`harness/playwright/ccHost.mjs`, installed with `fakeCc().setHost`):
+- `GET /pluginBridge.js` serves `web/src/features/views/pluginBridge.js` and `GET /pluginTheme.css` serves `web/src/themeTokens.css` under cc's header comment and `/* cc:tokens */` marker, both from `CC_SOURCE_DIR`. The theme omits cc's Geist `@font-face` block: this page uses system fonts and never requests them.
+- Every other request under `/plugins/code-protocol/` is proxied to the plugin with the prefix stripped, SSE included. The plugin-side request closes when the browser closes the response, so page loads do not accumulate event subscribers.
+- `guard-check.mjs` runs first and proves the guard fails on what it must (an unexpected 404, a missing cc root file, a failed subresource, an expectation that leaks past its window or never happens, an aborted request other than the event stream) and passes a clean load.
 
 It asserts:
 - title and h1; the editor builds a two-phase protocol and saves;
@@ -133,4 +142,4 @@ It asserts:
 - no overflow: `main`, every panel, card, list row and heading have `scrollWidth ≤ clientWidth`, with 200-char unbroken names and titles, a 3000-char description, a 190-line definition of done, a long proof token and artifact label, and a 30-edge fan-in whose arrows stay inside the gutter;
 - narrow widths (500, 400 and 360 px): the panel stacks under the board, nothing overflows, and a phase chip's `done/total` count stays on one line beside a 120-char phase title;
 - contrast of badge, alert and status text is at least 4.5:1, and of locked-card borders at least 3:1, light and dark;
-- no CSP violation or console error after any page (only the two host URLs' standalone failures and a deliberately provoked 409 are tolerated).
+- after every page, no response of status 400 or above, failed request, console error, page error or CSP violation. The tolerances are the `api/events` stream aborted by a navigation, and the step-4 409 for that one `PUT` (`expectFailure`, which fails if the 409 does not happen exactly once).

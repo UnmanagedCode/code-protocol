@@ -4,13 +4,17 @@
 // the column/arrow layout geometry (two viewports, light and dark), hits a revision conflict, starts a run,
 // lets the conductor and a worker prove steps over MCP (the page updates live, no reload), runs a check,
 // signs off as a human, reopens with a cascade and reassigns the conductor, writing screenshots/NN-<name>.png.
-// Fails (exit 1) on any failed assertion, CSP violation or console error other than the host URLs' 404s.
+// The page loads through the fake cc at /plugins/code-protocol/ (harness/playwright/ccHost.mjs), which serves cc's
+// pluginBridge.js and pluginTheme.css from the checkout in CC_SOURCE_DIR and proxies the rest to the plugin.
+// Fails (exit 1) on any failed assertion, or any response >= 400, failed request, console or page error or CSP
+// violation (see `guard`); the only tolerances are the step-4 409 and the stream aborted by navigation.
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadHarness } from './codePlaywright.mjs';
 import { bootProtocol } from './boot.mjs';
+import { ccHost, ccRootFiles, PLUGIN_PATH } from './ccHost.mjs';
 import { assertContrast, board, card, details, guard, phase, phaseAt, runPhase, stepForm, until } from './ui.mjs';
 import { fakeCc, cleanup } from '../../tests/_helpers.mjs';
 
@@ -21,6 +25,7 @@ const NARROW = { width: 900, height: 800 };
 const CONDUCTOR = { sessionId: 'c0nd0001', project: '.conduct' };
 const WORKER = { sessionId: 'w0rker0a', project: 'demo' };
 
+const files = ccRootFiles();
 const { withPage } = await loadHarness();
 await fs.rm(SHOTS, { recursive: true, force: true });
 await fs.mkdir(SHOTS, { recursive: true });
@@ -33,6 +38,8 @@ const shot = async (page, name) => {
 const fake = await fakeCc();
 fake.setInstances([{ sessionId: 'c0nd0001', project: '.conduct', status: 'idle', displayLabel: 'Conductor' }]);
 const srv = await bootProtocol({ conductorUrl: fake.env.CONDUCTOR_URL });
+fake.setHost(ccHost({ pluginUrl: srv.url, files }));
+const PAGE = `${fake.env.CONDUCTOR_URL}${PLUGIN_PATH}`;
 
 // ---- node-side API access (what a conductor, a worker or another editor would do) ----
 const http = async (method, p, body) => {
@@ -131,14 +138,24 @@ async function editStep(page, locator, spec) {
 
 async function main() {
   await withPage(async (page, { context }) => {
+    // withPage's relay also prints the 409 step 4 provokes on purpose. Swap it for one that prints console
+    // warnings only (`guard` records errors, not warnings), so a page warning still shows up in the output.
+    context.removeAllListeners('console');
+    context.on('console', (m) => { if (m.type() === 'warning') console.log(`[page warning] ${m.text()}`); });
     const g = await guard(page);
 
-    // 1. Empty list
-    await page.goto(`${srv.url}/`);
+    // 1. Empty list; the page got cc's two root files
+    const rootFiles = {};
+    page.on('response', (r) => { rootFiles[new URL(r.url()).pathname] = { status: r.status(), type: r.headers()['content-type'] ?? '' }; });
+    await page.goto(`${PAGE}/`);
     await page.getByText('No protocols yet.').waitFor();
     assert.equal(await page.title(), 'Code Protocol');
     assert.equal(await page.locator('h1').count(), 1);
     assert.equal(await page.locator('h1').innerText(), 'Code Protocol');
+    assert.equal(rootFiles['/pluginBridge.js']?.status, 200, 'cc serves /pluginBridge.js');
+    assert.match(rootFiles['/pluginBridge.js'].type, /javascript/);
+    assert.equal(rootFiles['/pluginTheme.css']?.status, 200, 'cc serves /pluginTheme.css');
+    assert.match(rootFiles['/pluginTheme.css'].type, /text\/css/);
     await shot(page, '01-empty-protocol-list');
     await g.assertClean('empty list');
 
@@ -193,7 +210,7 @@ async function main() {
     await shot(page, '03-editor-narrow-six-phases');
     await g.assertClean('narrow editor');
     await page.setViewportSize(DESKTOP);
-    await page.goto(`${srv.url}/?view=protocol&id=${protocolId}`);
+    await page.goto(`${PAGE}/?view=protocol&id=${protocolId}`);
     await page.getByText('rev 1').waitFor();
 
     // 4. A revision conflict: edit in the UI, then someone else saves, then Save
@@ -202,10 +219,11 @@ async function main() {
     const theirs = await http('PUT', `/api/protocols/${protocolId}`, { revision: stored.revision, name: 'Release (renamed elsewhere)', description: stored.description, phases: stored.phases });
     assert.equal(theirs.status, 200);
     await page.getByText(/changed elsewhere \(now revision 2\)/).waitFor();
-    const stopAllowing = g.allow(/status of 409/); // the refusal this step provokes
+    const conflictDone = g.expectFailure({ method: 'PUT', path: `${PLUGIN_PATH}/api/protocols/${protocolId}`, status: 409 }); // the refusal this step provokes
     await page.getByRole('button', { name: 'Save' }).click();
     const conflict = page.getByText(/Saved by someone else/);
     await conflict.waitFor();
+    conflictDone();
     assert.match(await conflict.innerText(), /revision 2/);
     const after = (await http('GET', `/api/protocols/${protocolId}`)).json.protocol;
     assert.equal(after.name, 'Release (renamed elsewhere)');
@@ -218,7 +236,6 @@ async function main() {
     await page.getByText('rev 2').waitFor();
     assert.equal(await page.getByLabel('Name', { exact: true }).inputValue(), 'Release (renamed elsewhere)');
     await g.assertClean('conflict');
-    stopAllowing();
 
     // 5. Start a run, choosing the fake conductor
     await page.getByRole('button', { name: 'Runs', exact: true }).click();
@@ -334,14 +351,14 @@ async function main() {
     assert.equal(stress.status, 201, JSON.stringify(stress.json));
     const stressId = stress.json.protocol.id;
 
-    await page.goto(`${srv.url}/?view=protocols`);
+    await page.goto(`${PAGE}/?view=protocols`);
     await page.locator(`[data-protocol-id="${stressId}"]`).waitFor();
     await assertNoOverflow(page, 'protocol list with a 3000-char description');
     const newBtn = await page.getByRole('button', { name: 'New protocol' }).boundingBox();
     assert.ok(newBtn.x + newBtn.width <= DESKTOP.width, 'the New protocol button stays on screen');
     await shot(page, '12-long-protocol-list');
 
-    await page.goto(`${srv.url}/?view=protocol&id=${stressId}`);
+    await page.goto(`${PAGE}/?view=protocol&id=${stressId}`);
     await page.getByLabel('Name', { exact: true }).waitFor();
     await page.locator('path[data-from]').first().waitFor({ state: 'attached' });
     await card(page, 'wide').click();
@@ -357,7 +374,7 @@ async function main() {
 
     const longRun = (await http('POST', '/api/runs', { protocolId: stressId, title: LONG('R', 200), project: 'demo', conductorSessionId: 'c0nd0001' })).json.run;
     await mcp('submit_proof', { runId: longRun.id, stepId: 'f0', proof: `${LONG('A', 300)} ${LONG('b', 60)}`, artifacts: [{ content: LONG('C', 500), label: LONG('L', 150) }] }, CONDUCTOR);
-    await page.goto(`${srv.url}/?view=run&id=${longRun.id}&step=f0`);
+    await page.goto(`${PAGE}/?view=run&id=${longRun.id}&step=f0`);
     await page.getByRole('region', { name: 'Trail' }).waitFor();
     await assertNoOverflow(page, 'run with a 200-char title and a long proof token');
     await shot(page, '14-long-run');
@@ -371,19 +388,19 @@ async function main() {
     // 12. Narrow viewports: the panel stacks under the board and nothing overflows
     for (const width of [500, 400, 360]) {
       await page.setViewportSize({ width, height: 800 });
-      await page.goto(`${srv.url}/?view=run&id=${runId}&step=design`);
+      await page.goto(`${PAGE}/?view=run&id=${runId}&step=design`);
       await page.getByRole('region', { name: 'Trail' }).waitFor();
       await assertNoOverflow(page, `run at ${width}`);
       await assertPanelPlacement(page, `run at ${width}`);
       await shot(page, `16-narrow-run-${width}`);
-      await page.goto(`${srv.url}/?view=protocol&id=${protocolId}`);
+      await page.goto(`${PAGE}/?view=protocol&id=${protocolId}`);
       await card(page, 'design').click();
       await assertNoOverflow(page, `editor at ${width}`);
       await assertPanelPlacement(page, `editor at ${width}`);
       await shot(page, `16-narrow-editor-${width}`);
     }
     // The phase chips' "done/total" counts must not collapse or break, even beside a 120-char phase title.
-    await page.goto(`${srv.url}/?view=run&id=${longRun.id}`);
+    await page.goto(`${PAGE}/?view=run&id=${longRun.id}`);
     await page.getByRole('list', { name: 'Phase progress' }).waitFor();
     const counts = await page.locator('[data-progress-count]').evaluateAll((els) => els.map((e) => {
       const r = e.getBoundingClientRect();
@@ -397,7 +414,7 @@ async function main() {
     await g.assertClean('narrow');
 
     // The run list shows the run with its progress.
-    await page.goto(`${srv.url}/?view=runs&status=active`);
+    await page.goto(`${PAGE}/?view=runs&status=active`);
     await page.locator(`[data-run-id="${runId}"]`).waitFor();
     await shot(page, '17-run-list');
     await g.assertClean('run list');

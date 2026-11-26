@@ -51,7 +51,7 @@ docs/                   features, protocol, architecture, frontend
 
 - `npm test`: typecheck, the node:test suite and the Vitest suite. `npm run test:server` and `npm run test:ui` run each alone; pass file paths to run a backend subset (`node tests/run.mjs tests/gating.test.mjs`).
 - `npm run dev`: Vite dev server for the page, proxying `/api` to a running `npm start`.
-- `npm run harness`: builds, then drives the page in Chromium against a fake cc and writes screenshots (needs `CC_PROJECTS_ROOT`).
+- `npm run harness`: builds, then drives the page in Chromium against a fake cc and writes screenshots (needs `CC_PROJECTS_ROOT` and `CC_SOURCE_DIR`, the absolute path of a code-conductor checkout: the fake cc serves its `pluginBridge.js` and `pluginTheme.css`).
 - `npm start`: `node server.js`. It needs `CONDUCTOR_PLUGIN_DATA_DIR`, and cc sets it. The port is `PORT` (default 7140). The host is `127.0.0.1`.
 
 ## Key defaults
