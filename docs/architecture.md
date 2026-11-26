@@ -52,7 +52,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
   definitions: { [protocolId]: { name, revision, phases } },  // every protocol reachable through subprotocol steps, root included
   status: "active"|"done", completedAt, conductorSessionId /* root only; null on child runs */,
   project, worktree, parent: {runId, stepId}|null, createdAt, createdBy: Actor,
-  steps: { [stepId]: { status, submission, signoff, trail, trailDropped? /* entries trimmed by appendTrail */,
+  steps: { [stepId]: { status, submission, signoff, lastCleared /* one full cleared copy */, trail, trailDropped? /* entries trimmed by appendTrail */,
                        items? /* checklist */, attestations? /* quorum */, check? /* command */, childRunId? /* subprotocol */ } } }
 ```
 
@@ -78,7 +78,8 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 - Each operation checks its refusals in the order listed in [protocol.md](protocol.md), then applies its transition.
 - `gateBegin` (an open step in a locked phase) and `gateComplete` (phase unlocked and every dependency done) are the only gate checks.
 - `complete(st, submission, actor, event)` is the only path into `done`. It records `signoff = submission + acceptedBy/At` and appends the trail entry (a summary).
-- Every trail write goes through `appendTrail`, so a run file's growth is bounded per step by `TRAIL_MAX_ENTRIES` summarized entries plus the current full submission or sign-off (`tests/bounds.test.mjs` loops the worker-only quorum cycle and the HTTP signoff/reopen cycle and pins the bound).
+- Every trail write goes through `appendTrail`. Before a reopen, rejection or quorum auto-reject clears a submission or sign-off, `keepCleared` moves it to the holder's (step's or item's) `lastCleared`, replacing the previous copy.
+- A run file's growth is therefore bounded per step by `TRAIL_MAX_ENTRIES` summarized entries, plus the current full submission or sign-off, plus one `lastCleared` copy (and the same per checklist item). `tests/bounds.test.mjs` loops the worker-only quorum cycle and the HTTP signoff/reopen cycle and pins the bound, with the arithmetic in a comment.
 - `settle(tx, run)` runs after every step mutation:
   1. Loop to a fixed point. A quorum step that is `proof-submitted` with `quorumTally(...).met`, or a subprotocol step whose child run is done, completes if `canComplete` (phase unlocked and dependencies done). Its actor is `PLUGIN`.
   2. Recompute `status` and `completedAt`.
@@ -93,7 +94,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 2. **Execute** (outside the lock): `executeCheck` → `cc.exec` with the fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`. The exec promise is tracked in `inflight`, and `engine.idle()` awaits all of them.
 3. **Record** (`recordCheck`, inside the lock):
    - Ignore the result if the step's check is no longer the one started (matched on `startedAt`).
-   - `dropOutputTails`: null the tails of every check already in the step's trail.
+   - `dropOutputTails`: null the tails of every check already on the step: in the trail and in `lastCleared`.
    - Store the CheckResult and add `check-finished`.
    - A pass with the gate open completes the step.
    - Run `settle`.
@@ -101,7 +102,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 4. **Wait:**
    - MCP callers wait up to `checkWaitMs` (`CHECK_WAIT_MS`). The timer callback clears `ctx.awaiting` synchronously. A record that finds `awaiting` false enqueues the message; one that finds it true resolves the race first.
    - HTTP passes `wait: 0`, so its result is always messaged.
-5. **Recovery:** `store.load()` runs `dropOutputTails` on the step's trail, then turns any `running` check into `failed` / `INTERRUPTED` with a `check-finished` entry. This is idempotent.
+5. **Recovery:** `store.load()` runs `dropOutputTails` on the step, then turns any `running` check into `failed` / `INTERRUPTED` with a `check-finished` entry. This is idempotent.
 
 ## Notifier lifecycle
 

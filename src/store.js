@@ -61,7 +61,7 @@ export function createStore({ dataDir, now = Date.now }) {
       let touched = false;
       for (const st of Object.values(run.steps)) {
         if (st.check?.status !== 'running') continue;
-        dropOutputTails(st.trail);
+        dropOutputTails(st);
         st.check = { ...st.check, status: 'failed', code: 'INTERRUPTED', error: 'the plugin stopped while the command ran', finishedAt: at };
         appendTrail(st, { at, actor: { kind: 'plugin', sessionId: null }, event: 'check-finished', check: st.check });
         touched = true;

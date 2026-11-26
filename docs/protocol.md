@@ -42,7 +42,7 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
 - **text format** (the default) answers `{text}`:
   - list tools: one line per row;
   - `get_run`: a header, then `## <phase> [status]` and one `[status] <stepId> — <title> (<type>)` line per step, with hints. Proof previews are cut to `TEXT_PROOF_PREVIEW_CHARS`;
-  - `get_run` with `stepId`: the current pending proof or sign-off printed in full, then the trail (entries carry summaries, see below);
+  - `get_run` with `stepId`: the current pending proof, the sign-off, the step's last cleared proof and each checklist item's current and last cleared proof, all printed in full; then hints (without repeating the pending proof) and the trail (entries carry summaries, see below);
   - step mutations: `step <id>: <status>[ · check <check status>[ (exit <n>|<code>)]][ · child run <runId>] · run <run status> (<done>/<total> steps)`. The check part appears on command steps that have a check, and the child-run part on sub-protocol steps that have started one;
   - every text reply has C0/C1 control characters (ANSI escapes included), Unicode format controls (category Cf: bidi overrides, zero-width characters, BOM) and U+2028/U+2029 removed, keeping newline and tab (`terminalSafe` in `src/sanitize.js`). json success replies carry the stored strings unchanged.
 - **Errors:**
@@ -82,14 +82,16 @@ Built in `src/views.js` and shared by MCP and HTTP.
   - `parent` is `{runId, stepId}` or null.
 - `RunView = RunBrief + {phases:[{id, title, status: locked|active|complete, steps:[StepView]}]}`.
 - `StepView`:
-  - fields: `{id, title, type, dod, status, locked, dependsOn, depsDone, artifactsRequired, submission, signoff}`, plus type-specific fields;
-  - checklist: `items:[{id, text, status: open|proof-submitted|accepted, submission}]`;
+  - fields: `{id, title, type, dod, status, locked, dependsOn, depsDone, artifactsRequired, submission, signoff, lastCleared}`, plus type-specific fields;
+  - `lastCleared` is `LastCleared` or null;
+  - checklist: `items:[{id, text, status: open|proof-submitted|accepted, submission, lastCleared}]`;
   - quorum: `quorum:{required, of, approvals, objections}`, `attestations:[{actor, verdict, note, at}]`;
   - command: `check` (CheckResult or null);
   - subprotocol: `childRunId`.
 - `StepDetail = StepView + {trail, trailDropped}`. A trail keeps the latest `TRAIL_MAX_ENTRIES` entries; `trailDropped` counts the older ones removed.
 - `status`: `locked` (derived), `open`, `in-progress`, `proof-submitted` or `done`.
-- `Submission = {proof, artifacts:[ArtifactRecord], submittedBy: Actor, submittedAt, acceptedBy?, acceptedAt?}`. A command pass adds `check`. Full submissions exist only on a step's (or checklist item's) current `submission` and `signoff`.
+- `Submission = {proof, artifacts:[ArtifactRecord], submittedBy: Actor, submittedAt, acceptedBy?, acceptedAt?}`. A command pass adds `check`. Full submissions exist only on a step's current `submission` and `signoff`, on each checklist item's current `submission`, and in `lastCleared`.
+- `LastCleared = {event: "reopened"|"rejected"|"quorum-failed", at, by: Actor, submission: Submission}`: the most recently cleared submission or sign-off of a step or checklist item, in full. Each clear replaces it.
 - `SubmissionSummary` (`submissionSummary` in `src/trail.js`) is what trail entries carry instead:
   - `{proofPreview, proofChars, artifactCount, artifacts, submittedBy, submittedAt, acceptedBy?, acceptedAt?, check?}`;
   - `proofPreview` is the first `TRAIL_PREVIEW_CHARS` code points of the proof;

@@ -29,9 +29,9 @@ export function stepView(run, stepId, { trail = false } = {}) {
     id: def.id, title: def.title, type: def.type, dod: def.dod,
     status: G.viewStatus(run, stepId, phase), locked: G.phaseLocked(run, phase),
     dependsOn: def.dependsOn, depsDone: G.depsDone(run, def), artifactsRequired: def.artifactsRequired,
-    submission: st.submission, signoff: st.signoff,
+    submission: st.submission, signoff: st.signoff, lastCleared: st.lastCleared ?? null,
   };
-  if (def.type === 'checklist') v.items = def.items.map((i) => ({ id: i.id, text: i.text, ...st.items[i.id] }));
+  if (def.type === 'checklist') v.items = def.items.map((i) => ({ id: i.id, text: i.text, lastCleared: null, ...st.items[i.id] }));
   if (def.type === 'quorum') {
     const t = G.quorumTally(st.attestations, def.quorum);
     v.quorum = { required: def.quorum.required, of: def.quorum.of, approvals: t.approvals, objections: t.objections };
@@ -66,6 +66,8 @@ export function stepResult(engine, { runId, stepId }) {
 
 // Full proof and artifacts of the step's current submission or sign-off (the
 // trail holds summaries only).
+const clearedLines = (label, c) => [`${label} (${c.event} ${c.at} by ${who(c.by)}):`, ...submissionLines(c.submission)];
+
 function submissionLines(sub) {
   return [`  by ${who(sub.submittedBy)}${sub.acceptedBy ? `, accepted by ${who(sub.acceptedBy)}` : ''}:`, indent(sub.proof, 4), ...artifactLines(sub.artifacts)];
 }
@@ -114,10 +116,11 @@ export function textRuns({ runs }) {
 
 const runHeader = (r) => `run ${r.id} "${r.title}" [${r.status}] · protocol ${r.protocolName} (${r.protocolId}) · conductor ${r.conductorSessionId ?? 'none'} · target ${target(r)} · ${r.progress.stepsDone}/${r.progress.steps} steps${r.parent ? ` · sub-run of ${r.parent.runId}/${r.parent.stepId}` : ''}`;
 
-function stepHints(s) {
+// `full`: the step detail, which prints the pending proof in full already.
+function stepHints(s, { full = false } = {}) {
   const lines = [];
   if (s.dependsOn.length) lines.push(`  deps: ${s.dependsOn.join(', ')}${s.depsDone ? ' (done)' : ' (pending)'}`);
-  if (s.submission) lines.push(`  pending proof by ${who(s.submission.submittedBy)}: ${preview(s.submission.proof)}`);
+  if (s.submission && !full) lines.push(`  pending proof by ${who(s.submission.submittedBy)}: ${preview(s.submission.proof)}`);
   if (s.items) for (const i of s.items) lines.push(`  [${i.status}] item ${i.id} — ${preview(i.text)}`);
   if (s.quorum) lines.push(`  quorum: ${s.quorum.approvals} approvals, ${s.quorum.objections} objections (needs ${s.quorum.required} of ${s.quorum.of})`);
   if (s.check) lines.push(`  check: ${s.check.status}${s.check.exitCode !== null ? ` (exit ${s.check.exitCode})` : s.check.code ? ` (${s.check.code})` : ''}`);
@@ -173,7 +176,12 @@ export function textStep({ run, step }) {
   if (step.dod) lines.push(`done when: ${step.dod}`);
   if (step.submission) lines.push('', 'pending proof:', ...submissionLines(step.submission));
   if (step.signoff) lines.push('', 'signed off:', ...submissionLines(step.signoff));
-  lines.push(...stepHints(step), '', `trail${step.trailDropped ? ` (${step.trailDropped} older entries dropped)` : ''}:`);
+  if (step.lastCleared) lines.push('', ...clearedLines('last cleared', step.lastCleared));
+  for (const i of step.items ?? []) {
+    if (i.submission) lines.push('', `item ${i.id} (${i.status}):`, ...submissionLines(i.submission));
+    if (i.lastCleared) lines.push('', ...clearedLines(`item ${i.id} last cleared`, i.lastCleared));
+  }
+  lines.push(...stepHints(step, { full: true }), '', `trail${step.trailDropped ? ` (${step.trailDropped} older entries dropped)` : ''}:`);
   lines.push(...(step.trail.length ? step.trail.map(trailLine) : ['  (empty)']));
   return lines.join('\n');
 }

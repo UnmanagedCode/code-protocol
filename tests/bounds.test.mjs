@@ -13,8 +13,16 @@ const WB = actor(WORKER_B);
 const maxArtifacts = () => Array.from({ length: Math.floor(ARTIFACT_TEXT_TOTAL_MAX_CHARS / CONTENT_ARTIFACT_MAX_CHARS) }, (_, i) => ({ content: String(i).repeat(CONTENT_ARTIFACT_MAX_CHARS), label: `blob ${i}` }));
 const runFileBytes = (h, runId) => fs.statSync(path.join(h.dataDir, 'runs', `${runId}.json`)).size;
 
-// Run-file size bounds these loops must stay under once the trail is full.
-const QUORUM_LOOP_BOUND_BYTES = 256 * 1024;
+// Run-file size bounds these loops must stay under once the trail is full
+// (ASCII payloads, so chars = bytes; measured sizes in parentheses):
+// - quorum loop: TRAIL_MAX_ENTRIES entries ≈ 33 attested entries × a REASON_MAX_CHARS
+//   note (≈132 KB) + 67 submitted/quorum-failed summaries (≈1.4 KB each, ≈94 KB)
+//   ≈ 228 KB, plus one lastCleared copy of the auto-rejected submission
+//   (PROOF_MAX_CHARS + ARTIFACT_TEXT_TOTAL_MAX_CHARS ≈ 151 KB) ≈ 380 KB (379714) < 512 KiB.
+// - signoff loop: ≈ 50 reopened entries × (REASON_MAX_CHARS reason + ≈1.4 KB summary)
+//   + 50 signed-off summaries ≈ 328 KB, plus one lastCleared copy of the reopened
+//   sign-off ≈ 151 KB ≈ 480 KB (480075) < 768 KiB.
+const QUORUM_LOOP_BOUND_BYTES = 512 * 1024;
 const SIGNOFF_LOOP_BOUND_BYTES = 768 * 1024;
 
 test('a worker-only submit → object → quorum-failed loop stops growing the run file once the trail is full', async () => {

@@ -46,7 +46,10 @@ export function appendTrail(st, entry) {
 
 // Only a step's latest CheckResult keeps output tails: called before a new
 // check-finished entry (and on recovery), it nulls the tails of every check
-// already in the trail. Summaries never carry tails.
-export function dropOutputTails(trailEntries) {
-  for (const e of trailEntries) if (e.check) e.check = stripTails(e.check);
+// already on the step — in the trail and in the last cleared sign-off. Summaries
+// never carry tails.
+export function dropOutputTails(st) {
+  for (const e of st.trail) if (e.check) e.check = stripTails(e.check);
+  const cleared = st.lastCleared?.submission;
+  if (cleared?.check) st.lastCleared = { ...st.lastCleared, submission: { ...cleared, check: stripTails(cleared.check) } };
 }

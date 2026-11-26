@@ -154,11 +154,18 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     trail(st, actor, event, { submission: st.signoff });
   }
   const makeSubmission = (proof, artifacts, actor) => ({ proof, artifacts, submittedBy: actorRecord(actor), submittedAt: iso() });
+  // Before a submission or sign-off is cleared (reopen, reject, quorum auto-reject),
+  // its one full copy moves to `holder.lastCleared` (a step or a checklist item),
+  // replacing the previous one: evidence survives, storage stays bounded.
+  function keepCleared(holder, submission, event, actor) {
+    if (submission) holder.lastCleared = { event, at: iso(), by: actorRecord(actor), submission };
+  }
 
   // ---- reopen cascade ----
   function reopenStep(run, stepId, reason, actor, cascadeFrom) {
     const st = run.steps[stepId];
     trail(st, actor, 'reopened', { reason, ...(cascadeFrom ? { cascadeFrom } : {}), signoff: st.signoff });
+    keepCleared(st, st.signoff ?? st.submission, 'reopened', actor);
     st.status = 'in-progress';
     st.signoff = null;
     st.submission = null;
@@ -225,8 +232,8 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     const steps = {};
     for (const ph of definition.phases) {
       for (const def of ph.steps) {
-        const st = { status: 'open', submission: null, signoff: null };
-        if (def.type === 'checklist') st.items = Object.fromEntries(def.items.map((i) => [i.id, { status: 'open', submission: null }]));
+        const st = { status: 'open', submission: null, signoff: null, lastCleared: null };
+        if (def.type === 'checklist') st.items = Object.fromEntries(def.items.map((i) => [i.id, { status: 'open', submission: null, lastCleared: null }]));
         if (def.type === 'quorum') st.attestations = [];
         if (def.type === 'command') st.check = null;
         if (def.type === 'subprotocol') st.childRunId = null;
@@ -501,10 +508,12 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
           const reason = reqText(a.reason, 'reason', L.REASON_MAX_CHARS);
           if (item) {
             trail(c.st, actor, 'rejected', { itemId, reason, submission: item.submission });
+            keepCleared(item, item.submission, 'rejected', actor);
             item.status = 'open';
             item.submission = null;
           } else {
             trail(c.st, actor, 'rejected', { reason, submission: c.st.submission });
+            keepCleared(c.st, c.st.submission, 'rejected', actor);
             c.st.status = 'in-progress';
             c.st.submission = null;
             if (c.st.attestations) c.st.attestations = [];
@@ -546,6 +555,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
             reason: `${t.objections} objections: ${c.def.quorum.required} of ${c.def.quorum.of} approvals can no longer be reached`,
             submission: c.st.submission, attestations: c.st.attestations,
           });
+          keepCleared(c.st, c.st.submission, 'quorum-failed', PLUGIN);
           c.st.status = 'in-progress';
           c.st.submission = null;
           c.st.attestations = [];
@@ -571,10 +581,12 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         const reason = reqText(a.reason, 'reason', L.REASON_MAX_CHARS);
         if (item) {
           trail(c.st, actor, 'reopened', { itemId, reason, submission: item.submission });
+          keepCleared(item, item.submission, 'reopened', actor);
           item.status = 'open';
           item.submission = null;
           if (c.st.status === 'proof-submitted') {
             trail(c.st, actor, 'rejected', { reason: `item ${itemId} reopened`, submission: c.st.submission });
+            keepCleared(c.st, c.st.submission, 'rejected', actor);
             c.st.status = 'in-progress';
             c.st.submission = null;
           } else if (c.st.status === 'done') {
@@ -669,7 +681,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     const st = run?.steps[started.stepId];
     if (!st?.check || st.check.status !== 'running' || st.check.startedAt !== started.startedAt) return null;
     const idx = G.stepIndex(run).get(started.stepId);
-    dropOutputTails(st.trail);
+    dropOutputTails(st);
     st.check = { ...st.check, ...result, finishedAt: iso() };
     trail(st, PLUGIN, 'check-finished', { check: st.check });
     if (result.status === 'passed' && canComplete(run, idx.phase, idx.def)) {

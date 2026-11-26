@@ -46,7 +46,7 @@ The wire contract (arguments, results, refusal codes) is in [protocol.md](protoc
 
 ## Reopen
 
-- `reopen_step` (assigned conductor) or HTTP `…/reopen` (human) moves a **done** step back to `in-progress`. The reason and the old sign-off go into the trail.
+- `reopen_step` (assigned conductor) or HTTP `…/reopen` (human) moves a **done** step back to `in-progress`. The reason and a summary of the old sign-off go into the trail, and the full sign-off is kept as the step's `lastCleared`.
 - **Cascade:** every done step in the same phase that transitively depends on the reopened step reopens too, with reason `dependency <id> reopened`. Other steps are untouched.
 - **Later phases re-lock.** Their done steps stay done. Their open steps cannot start, and their pending work cannot complete until the gate is satisfied again.
 - The run returns to `active` and `completedAt` is cleared.
@@ -118,7 +118,7 @@ code-protocol__review_proof {runId, stepId: "impl", verdict: "reject", reason: "
 code-protocol__run_check {runId, stepId: "tests"}           # exit 0 completes the step
 # workers:       code-protocol__attest {runId, stepId: "review", verdict: "approve"}
 code-protocol__reopen_step {runId, stepId: "impl", reason: "regression"}
-code-protocol__get_run {runId, stepId: "impl"}              # full proof trail of one step
+code-protocol__get_run {runId, stepId: "impl"}              # one step: current and last cleared proof in full, then its trail
 ```
 
 Text replies, and refusal messages in either format, have control characters (ANSI escapes included), invisible Unicode format characters and line/paragraph separators removed, keeping newline and tab, so stored proof, command output or a crafted id cannot drive the reader's terminal or hide text. json success replies return stored text unchanged.
@@ -126,7 +126,12 @@ Text replies, and refusal messages in either format, have control characters (AN
 ## Trails
 
 - A step's trail holds its latest `TRAIL_MAX_ENTRIES` entries; older ones are dropped and counted in `trailDropped`.
-- The full proof and artifacts of a submission live only on the step's current pending `submission` or `signoff` (or the checklist item's). Trail entries carry a summary: a proof preview, the proof length, and the artifact count, kinds, paths and sizes. Rejected, auto-rejected and reopened proof is therefore kept in the trail as a summary only.
+- Trail entries carry a summary of any proof: a proof preview, the proof length, and the artifact count, kinds, paths and sizes.
+- Stored in full (proof text, content artifacts and line snapshots):
+  - the step's current pending `submission` and current `signoff`;
+  - each checklist item's current `submission`, pending or accepted;
+  - `lastCleared`, on the step and on each checklist item: the most recently cleared submission or sign-off, as `{event: reopened|rejected|quorum-failed, at, by, submission}`. A reopen, a rejection (step or item), a quorum auto-reject and an item reopen that clears a pending final summary all set it; each new clear replaces the previous copy.
+- Proof cleared before the latest clear survives only as trail summaries. A check result inside `lastCleared` loses its output tails once a newer check of the step finishes (only the latest check keeps output).
 
 ## Plugin page
 

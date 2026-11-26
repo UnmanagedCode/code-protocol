@@ -83,7 +83,7 @@ export function createMcp(engine, { log = console } = {}) {
       const { tool, arguments: args, caller, format = 'text' } = body ?? {};
       if (typeof tool !== 'string' || tool.length === 0) return { status: 400, body: { error: 'tool is required and must be a non-empty string' } };
       if (!FORMATS.has(format)) return { status: 400, body: { error: 'format must be "text" or "json"' } };
-      if (!Object.hasOwn(handlers, tool)) return { status: 200, body: { error: `unknown tool: ${tool}`, code: 'TOOL_UNKNOWN' } };
+      if (!Object.hasOwn(handlers, tool)) return { status: 200, body: { error: `unknown tool: ${terminalSafe(tool)}`, code: 'TOOL_UNKNOWN' } };
       const a = args !== null && typeof args === 'object' && !Array.isArray(args) ? args : {};
       try {
         const h = handlers[tool];

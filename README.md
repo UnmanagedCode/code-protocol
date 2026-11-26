@@ -76,7 +76,7 @@ All limits live in `src/limits.js`.
 - **Assignments are not validated.** `conductorSessionId` is stored as given, never checked against live sessions; messages to a wrong id fail or wait until they expire.
 - **Artifact reads need GNU `realpath`.** The containment check runs `realpath -m` on the target system.
 - **Artifact containment is realpath-based.** It follows symlinks, but a hard link inside the root to a file outside it is read as an ordinary file, and a file swapped between the containment check and the read (a check-then-read race) is not detected.
-- **Trails keep summaries.** A step's trail keeps its latest `TRAIL_MAX_ENTRIES` entries, and only the current pending proof or sign-off is stored in full; rejected and reopened proof survives as a summary.
+- **History is partly summarized.** A step's trail keeps its latest `TRAIL_MAX_ENTRIES` entries as summaries. Stored in full are: the step's current pending proof and current sign-off; each checklist item's current proof, pending or accepted; and, per step and per checklist item, one `lastCleared` copy of the most recently reopened, rejected or auto-rejected proof or sign-off. Each new clear replaces that copy, so proof cleared before it survives only as a trail summary.
 - **Gating is advisory.** The plugin never blocks cc's own spawn or merge tools.
 - **Command output is a tail.** Only the last `OUTPUT_TAIL_BYTES` of each stream is stored. If a command writes more than `COMMAND_MAX_OUTPUT_BYTES`, cc kills it and returns no output, so the check fails (`EXEC_OUTPUT_TOO_LARGE`) with empty tails.
 - **Conductor messages arrive mid-turn.** A busy conductor gets each message as a mid-turn steer.

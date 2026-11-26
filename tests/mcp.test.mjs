@@ -134,7 +134,7 @@ test('an unexpected throw is INTERNAL with a fixed message; the detail goes to t
   assert.match(String(logged[0][1]), /secret detail/);
 });
 
-test('refusal messages and details strings are terminal-safe in both formats: an ESC or bidi override in a runId or artifact project never reaches the caller', async () => {
+test('refusal messages and details strings are terminal-safe in both formats: an ESC or bidi override in a runId, an unknown tool name or an artifact project never reaches the caller', async () => {
   const { h, mcp, call } = await setup();
   const ESC = String.fromCharCode(0x1b);
   const RLO = String.fromCharCode(0x202e);
@@ -144,6 +144,12 @@ test('refusal messages and details strings are terminal-safe in both formats: an
     assert.equal(r.body.code, 'RUN_UNKNOWN');
     assert.ok(!r.body.error.includes(ESC) && !r.body.error.includes(RLO), format);
     assert.match(r.body.error, /\[31mr-x/);
+  }
+  for (const format of ['json', 'text']) {
+    const r = await mcp.handle({ tool: `ev${ESC}[2Jil${RLO}`, arguments: {}, caller: CONDUCTOR, format });
+    assert.equal(r.body.code, 'TOOL_UNKNOWN');
+    assert.ok(!r.body.error.includes(ESC) && !r.body.error.includes(RLO), `unknown tool name, ${format}`);
+    assert.match(r.body.error, /ev\[2Jil/);
   }
   const p = await h.engine.createProtocol(protocolBody([phase('one', [step('a')])]));
   const { structured: { run } } = await call('start_run', { protocolId: p.id, project: 'demo' });
