@@ -32,7 +32,7 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
 | `get_run` | all | `runId`, `stepId?` | `{run: RunView}`; with `stepId`: `{run: RunBrief, step: StepDetail}` |
 | `claim_run` | conductor | `runId`, `force?` | `{run: RunView}` |
 | `start_step` | all | `runId`, `stepId` | `{run: RunBrief, step: StepView}` |
-| `submit_proof` | all | `runId`, `stepId`, `itemId?`, `proof`, `artifacts?`, `accept?` | `{run: RunBrief, step: StepView}` |
+| `submit_proof` | all | `runId`, `stepId`, `itemId?`, `option?` (decision steps: the chosen option id), `proof`, `artifacts?`, `accept?` | `{run: RunBrief, step: StepView}` |
 | `review_proof` | conductor | `runId`, `stepId`, `itemId?`, `verdict` `accept`\|`reject`, `reason?` | `{run: RunBrief, step: StepView}` |
 | `attest` | worker | `runId`, `stepId`, `verdict` `approve`\|`object`, `note?` | `{run: RunBrief, step: StepView}` |
 | `run_check` | all | `runId`, `stepId` | `{run: RunBrief, step: StepView}` (`step.check`) |
@@ -41,9 +41,14 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
 - The tool descriptions, input schemas and output schemas live in `conductor.plugin.json`. Every tool is typed, so it is available in json format.
 - **text format** (the default) answers `{text}`:
   - list tools: one line per row;
-  - `get_run`: a header, then `## <phase> [status]` and one `[status] <stepId> — <title> (<type>)` line per step, with hints. Proof previews are cut to `TEXT_PROOF_PREVIEW_CHARS`;
+  - `get_run`: a header, then `## <phase> [status]` and one `[status] <stepId> — <title> (<type>)` line per step, with hints. Proof previews are cut to `TEXT_PROOF_PREVIEW_CHARS`. Step counts read `<done>/<steps> steps[ · <n> skipped]` (in the header, in `list_runs` lines and in mutation lines). Condition and decision hints:
+    - skipped: `  not applicable: <decision title> chose <option label>`;
+    - pending: `  waiting on decision <decisionId>`;
+    - decision: `  decision (<decider>): options <id>=<label>, …; chosen: <id|none>`, plus `  proposed: <id>` while a submission is pending;
+  - `describe_protocol`: a conditional step adds `when <decision> ∈ {<options>}` to its detail, a conditional phase adds it to its `## <n>. <title> [<id>]` line, and a decision adds `decides (<decider>): <question preview> — <id>: <label> | …`;
   - `get_run` with `stepId`: the current pending proof, the sign-off, the step's last cleared proof and each checklist item's current and last cleared proof, all printed in full; then hints (without repeating the pending proof) and the trail (entries carry summaries, see below);
-  - step mutations: `step <id>: <status>[ · check <check status>[ (exit <n>|<code>)]][ · child run <runId>] · run <run status> (<done>/<total> steps)`. The check part appears on command steps that have a check, and the child-run part on sub-protocol steps that have started one;
+  - step mutations: `step <id>: <status>[ · check <check status>[ (exit <n>|<code>)]][ · child run <runId>][ · chose <option>] · run <run status> (<done>/<total> steps[ · <n> skipped])`. The check part appears on command steps that have a check, the child-run part on sub-protocol steps that have started one, and the chose part on a done decision;
+  - a trail entry whose submission carries an option adds `    option: <id>`;
   - every text reply has C0/C1 control characters (ANSI escapes included), Unicode format controls (category Cf: bidi overrides, zero-width characters, BOM) and U+2028/U+2029 removed, keeping newline and tab (`terminalSafe` in `src/sanitize.js`). json success replies carry the stored strings unchanged.
 - **Errors:**
   - A missing `tool` or a bad `format` → HTTP 400 `{error}`.
@@ -59,16 +64,16 @@ Each operation refuses at the first failing check, in this order (`INVALID_ARGUM
 |---|---|
 | `start_run` (MCP) / `POST /api/runs` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR` (MCP), `PROTOCOL_UNKNOWN`, `INVALID_ARGUMENT` (title, project, worktree, conductorSessionId) |
 | `claim_run` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `INVALID_ARGUMENT` (force), `RUN_UNKNOWN`, `ASSIGNED_ELSEWHERE` (details `{conductorSessionId}`) |
-| `start_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `PHASE_LOCKED`, `INVALID_TRANSITION` |
-| `submit_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (proof, accept, itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `WRONG_STEP_TYPE` (command), `DERIVED_STEP` (subprotocol), `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `PHASE_LOCKED` (from open), `INVALID_TRANSITION` (step, then item), `CHECKLIST_INCOMPLETE` (details `{pending}`), `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`; with `accept:true`: `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (details `{pending}`; not for an item); then per file artifact `TARGET_MISSING`, `ARTIFACT_TARGET_FORBIDDEN`; then `ARTIFACT_UNREADABLE` |
-| `review_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (verdict, itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `NO_PENDING_PROOF`; reject: `INVALID_ARGUMENT` (reason); accept of a step: `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (item acceptance is not gated) |
+| `start_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `STEP_SKIPPED`, `CONDITION_PENDING`, `PHASE_LOCKED` (those three from open), `INVALID_TRANSITION` |
+| `submit_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (proof, accept, itemId, option), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY` (human step or human-decided decision), `WRONG_STEP_TYPE` (command), `DERIVED_STEP` (subprotocol), `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `WRONG_STEP_TYPE` (option on non-decision), `INVALID_ARGUMENT` (no option on a decision), `OPTION_UNKNOWN`, `STEP_SKIPPED`, `CONDITION_PENDING`, `PHASE_LOCKED` (those three from open), `INVALID_TRANSITION` (step, then item), `CHECKLIST_INCOMPLETE` (details `{pending}`), `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`; with `accept:true`: `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (details `{pending}`; not for an item); then per file artifact `TARGET_MISSING`, `ARTIFACT_TARGET_FORBIDDEN`; then `ARTIFACT_UNREADABLE` |
+| `review_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (verdict, itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY` (human step or human-decided decision), `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `NO_PENDING_PROOF`; reject: `INVALID_ARGUMENT` (reason); accept of a step: `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (item acceptance is not gated) |
 | `attest` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (verdict, note), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_WORKER`, `WRONG_STEP_TYPE`, `NO_PENDING_PROOF`, `SUBMITTER_CANNOT_ATTEST`, `ALREADY_ATTESTED`, `QUORUM_CLOSED` |
-| `run_check` / `POST …/check` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY` (MCP), `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `CHECK_RUNNING`, `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `TARGET_MISSING` |
-| `reopen_step` / `POST …/reopen` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `NOT_ASSIGNED_CONDUCTOR` (MCP), `DERIVED_STEP`, `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `INVALID_TRANSITION` (details `{status}`, plus `itemId` for an item), `INVALID_ARGUMENT` (reason) |
-| `POST …/signoff` | `INVALID_ARGUMENT` (proof), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`, `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
+| `run_check` / `POST …/check` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY` (MCP), `WRONG_STEP_TYPE`, `INVALID_TRANSITION` (done), `CHECK_RUNNING`, `STEP_SKIPPED`, `CONDITION_PENDING` (both from open), `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `TARGET_MISSING` |
+| `reopen_step` / `POST …/reopen` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `NOT_ASSIGNED_CONDUCTOR` (MCP), `DERIVED_STEP`, `STEP_SKIPPED`, `DECISION_FINAL` (a done decision), `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `INVALID_TRANSITION` (details `{status}`, plus `itemId` for an item), `INVALID_ARGUMENT` (reason) |
+| `POST …/signoff` | `INVALID_ARGUMENT` (proof, option), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `WRONG_STEP_TYPE` (neither a human step nor a human-decided decision; option on a human step), `INVALID_ARGUMENT` (no option on a decision), `OPTION_UNKNOWN`, `INVALID_TRANSITION` (done), `STEP_SKIPPED`, `CONDITION_PENDING` (both from open), `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`, `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
 | `PATCH /api/runs/:id` | `INVALID_ARGUMENT` (body keys), `RUN_UNKNOWN`, `INVALID_ARGUMENT` (values) |
 
-`INVALID_TRANSITION` carries `details.status`, plus `details.itemId` when the refusal is about a checklist item.
+`INVALID_TRANSITION` carries `details.status`, plus `details.itemId` when the refusal is about a checklist item. `STEP_SKIPPED` carries `{decisionId, option}` (the root decision and the option it chose), `CONDITION_PENDING` `{decisionId}`, `OPTION_UNKNOWN` `{options}` (the decision's option ids).
 
 ## Views
 
@@ -76,24 +81,28 @@ Built in `src/views.js` and shared by MCP and HTTP.
 
 - `ProtocolSummary = {id, name, description, phases, steps, revision, updatedAt}`. `phases` and `steps` are counts.
 - `RunBrief`:
-  - fields: `{id, title, protocolId, protocolName, status, conductorSessionId, project, worktree, parent, progress:{steps, stepsDone, phases, phasesComplete}, createdAt, completedAt}`;
+  - fields: `{id, title, protocolId, protocolName, status, conductorSessionId, project, worktree, parent, progress:{steps, stepsDone, stepsSkipped, phases, phasesComplete, phasesSkipped}, createdAt, completedAt}`;
+  - `stepsDone` counts done steps and `stepsSkipped` skipped ones (never both); `phasesComplete` counts complete phases that are not skipped, `phasesSkipped` skipped phases;
   - `status` is `active`|`done`;
   - `conductorSessionId` is the run tree root's assignment;
   - `parent` is `{runId, stepId}` or null.
-- `RunView = RunBrief + {phases:[{id, title, status: locked|active|complete, steps:[StepView]}]}`.
+- `RunView = RunBrief + {phases:[{id, title, status: locked|active|complete|skipped, when, condition, steps:[StepView]}]}`. A phase's `when` is its stored condition or null; `condition` is its resolved `ConditionView` or null.
 - `StepView`:
-  - fields: `{id, title, type, dod, status, locked, dependsOn, depsDone, artifactsRequired, submission, signoff, lastCleared}`, plus type-specific fields;
+  - fields: `{id, title, type, dod, status, locked, dependsOn, depsDone, artifactsRequired, when, condition, submission, signoff, lastCleared}`, plus type-specific fields;
+  - `when` is the step's stored condition or null; `condition` is null for a step with no condition (its own or its phase's), else `ConditionView = {state: active|pending|skipped, decisionId, decisionTitle, option, optionLabel}` (`option`, `optionLabel` null while pending; a skipped step names the root decision that skipped it);
+  - `depsDone` counts a skipped dependency as done;
   - `lastCleared` is `LastCleared` or null;
   - checklist: `items:[{id, text, status: open|proof-submitted|accepted, submission, lastCleared}]`;
   - quorum: `quorum:{required, of, approvals, objections}`, `attestations:[{actor, verdict, note, at}]`;
   - command: `check` (CheckResult or null);
-  - subprotocol: `childRunId`.
+  - subprotocol: `childRunId`;
+  - decision: `decision:{question, decider, options:[{id, label}], chosen}`, where `chosen` is the signed-off option id, null until done.
 - `StepDetail = StepView + {trail, trailDropped}`. A trail keeps the latest `TRAIL_MAX_ENTRIES` entries; `trailDropped` counts the older ones removed.
-- `status`: `locked` (derived), `open`, `in-progress`, `proof-submitted` or `done`.
-- `Submission = {proof, artifacts:[ArtifactRecord], submittedBy: Actor, submittedAt, acceptedBy?, acceptedAt?}`. A command pass adds `check`. Full submissions exist only on a step's current `submission` and `signoff`, on each checklist item's current `submission`, and in `lastCleared`.
+- `status`: `skipped`, `pending` or `locked` (all derived, in that priority; `pending` only for an open step), `open`, `in-progress`, `proof-submitted` or `done`.
+- `Submission = {proof, artifacts:[ArtifactRecord], option?, submittedBy: Actor, submittedAt, acceptedBy?, acceptedAt?}`. `option` is present only on a decision's submission. A command pass adds `check`. Full submissions exist only on a step's current `submission` and `signoff`, on each checklist item's current `submission`, and in `lastCleared`.
 - `LastCleared = {event: "reopened"|"rejected"|"quorum-failed", at, by: Actor, submission: Submission}`: the most recently cleared submission or sign-off of a step or checklist item, in full. Each clear replaces it.
 - `SubmissionSummary` (`submissionSummary` in `src/trail.js`) is what trail entries carry instead:
-  - `{proofPreview, proofChars, artifactCount, artifacts, submittedBy, submittedAt, acceptedBy?, acceptedAt?, check?}`;
+  - `{proofPreview, proofChars, option?, artifactCount, artifacts, submittedBy, submittedAt, acceptedBy?, acceptedAt?, check?}`;
   - `proofPreview` is the first `TRAIL_PREVIEW_CHARS` code points of the proof;
   - `artifacts` lists the first `TRAIL_SUMMARY_ARTIFACTS`: `{kind:"file", project, worktree, path, lines, snapshotChars}` or `{kind:"content", label, chars}` (path and label cut to `TRAIL_PREVIEW_CHARS`);
   - `check` has its output tails set to `null`.
@@ -140,7 +149,7 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | `GET /api/runs/:id` | — | `{run: RunView with every step's trail + definition}` |
 | `PATCH /api/runs/:id` | any of `{title, project, worktree, conductorSessionId}`; `project`, `worktree`, `conductorSessionId` may be null | `{run: RunBrief}`. `conductorSessionId` applies to the run tree's root and is not checked against live sessions. A changed `project`/`worktree` retargets later command checks of steps without their own `command.project`, and later file artifacts. |
 | `DELETE /api/runs/:id` | — | 204. Deletes the run, its descendants and their queued messages. `CHILD_RUN` for a child run. |
-| `POST /api/runs/:id/steps/:stepId/signoff` | `{proof, artifacts?}` | `{run: RunBrief, step: StepView}`. Human steps only. Queues the conductor message. |
+| `POST /api/runs/:id/steps/:stepId/signoff` | `{proof, option?, artifacts?}` | `{run: RunBrief, step: StepView}`. Human steps, and decisions with `decider: "human"` (`option` required there, refused elsewhere; `proof` is the justification). Queues the conductor message. |
 | `POST /api/runs/:id/steps/:stepId/reopen` | `{reason, itemId?}` | `{run, step}` |
 | `POST /api/runs/:id/steps/:stepId/check` | — | 202 `{run, step}` with `step.check.status:"running"`. The result arrives via SSE and the conductor message. |
 | `GET /api/conductors` | — | `{conductors:[{sessionId, displayLabel, status}]}`: live `.conduct` sessions from cc. `CONDUCTOR_UNAVAILABLE` when cc is unreachable. |
@@ -184,27 +193,33 @@ Built in `src/views.js` and shared by MCP and HTTP.
 { name, description?, phases: [
   { id, title, description?, steps: [
     { id, title, dod?, type, dependsOn?: [stepId], artifactsRequired?: boolean,
+      when?:     { step, options: [optionId] },                   // any type: applies only on these options of decision `step`
       items?:    [{ id, text }],                                  // checklist (required there)
       command?:  { shell, project?, worktree?, timeoutMs? },      // command (required there)
       quorum?:   { required, of },                                // quorum (required there)
+      decision?: { question, decider: "human"|"worker", options: [{ id, label }] },  // decision (required there)
       protocolId?: "p-…" } ] } ] }                                // subprotocol (required there)
+// a phase may also carry `when?: { step, options }`
 ```
 
-- `type` is one of `freeform`, `checklist`, `human`, `command`, `quorum`, `subprotocol` (`STEP_TYPES` in `src/validate.js`).
-- Phase, step and item ids match `SLUG_RE` in `src/ids.js`.
+- `type` is one of `STEP_TYPES` in `src/validate.js`: `freeform`, `checklist`, `human`, `command`, `quorum`, `subprotocol`, `decision`. `decider` is one of `DECIDERS`.
+- A step's `when.step` names a decision step in an earlier phase or earlier in the same phase; a phase's names a decision in an earlier phase. `options` must be options of that decision. A step-level condition on a decision in the same phase counts as a dependency on it in the cycle check (`DEPENDENCY_CYCLE`).
+- Phase, step, item and option ids match `SLUG_RE` in `src/ids.js`. Option ids are unique within their decision.
 - Phase ids are unique in the protocol. Step ids are unique across the whole protocol. Item ids are unique within their step.
-- A type-specific field is required for its type and refused on any other (`TYPE_FIELD_MISMATCH`). `artifactsRequired: true` is allowed only on freeform, checklist, quorum and human steps.
+- A type-specific field is required for its type and refused on any other (`TYPE_FIELD_MISMATCH`). `artifactsRequired: true` is allowed only on freeform, checklist, quorum, human and decision steps.
 - The stored form fills defaults:
   - `description` and `dod` default to `""`;
   - `dependsOn` defaults to `[]` (deduplicated);
   - `artifactsRequired` defaults to `false`;
-  - `command` is normalized to `{shell, project|null, worktree|null, timeoutMs|null}`, where a null timeout means `COMMAND_DEFAULT_TIMEOUT_MS`.
+  - `command` is normalized to `{shell, project|null, worktree|null, timeoutMs|null}`, where a null timeout means `COMMAND_DEFAULT_TIMEOUT_MS`;
+  - `when` is stored only when given (no null default), with `options` deduplicated in author order; `decision` is `{question, decider, options:[{id, label}]}`.
 - Protocol records add `{id, revision, createdAt, updatedAt}`. `PUT` ignores any top-level field except `revision`, `name`, `description` and `phases`.
 - Limits:
   - phases: 1..`PHASES_MAX`;
   - steps per phase: 1..`STEPS_PER_PHASE_MAX`;
   - checklist items: 1..`ITEMS_MAX`;
   - quorum: 1 ≤ `required` ≤ `of` ≤ `QUORUM_MAX`;
+  - decision options: 2..`DECISION_OPTIONS_MAX`; `question` ≤ `TEXT_MAX_CHARS`; option labels ≤ `TITLE_MAX_CHARS`;
   - titles and names: ≤ `TITLE_MAX_CHARS`;
   - `dod` and descriptions: ≤ `TEXT_MAX_CHARS`;
   - `shell`: non-empty, ≤ `COMMAND_SHELL_MAX_CHARS`, no NUL;
@@ -215,7 +230,7 @@ A failed validation → `DEFINITION_INVALID` with `details.errors:[{path, code, 
 | Code | Meaning |
 |---|---|
 | `FIELD_INVALID` | missing, mistyped, out-of-range or unknown field |
-| `DUPLICATE_ID` | phase, step or item id reused |
+| `DUPLICATE_ID` | phase, step, item or option id reused |
 | `DEPENDENCY_UNKNOWN` | `dependsOn` names no step |
 | `DEPENDENCY_SELF` | a step depends on itself |
 | `DEPENDENCY_CROSS_PHASE` | `dependsOn` names a step in another phase |
@@ -223,6 +238,10 @@ A failed validation → `DEFINITION_INVALID` with `details.errors:[{path, code, 
 | `SUBPROTOCOL_UNKNOWN` | `protocolId` names no protocol |
 | `SUBPROTOCOL_CYCLE` | the protocol reaches itself through sub-protocol steps, self-reference included |
 | `TYPE_FIELD_MISMATCH` | a type-specific field (or `artifactsRequired`) on the wrong type |
+| `CONDITION_UNKNOWN` | `when.step` names no step |
+| `CONDITION_NOT_DECISION` | `when.step` names a step that is not a decision |
+| `CONDITION_FORWARD` | the decision does not come first: for a step, a later phase or the same phase at the step's own index or later; for a phase, the same or a later phase |
+| `CONDITION_OPTION_UNKNOWN` | an option id the decision lacks; the message lists its options |
 
 ## Artifact input
 

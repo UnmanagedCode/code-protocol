@@ -13,9 +13,9 @@ The contracts are in [protocol.md](protocol.md) and the behaviour in [features.m
 | `src/ids.js` | `newProtocolId` / `newRunId` / `newMessageId`, `PROTOCOL_ID_RE`, `RUN_ID_RE`, `SLUG_RE`. |
 | `src/mutex.js` | `withLock(key, fn)`: a per-key promise chain. |
 | `src/store.js` | The file store: in-memory maps loaded at start, plus atomic single-file writes. |
-| `src/validate.js` | `validateProtocol`: shape, ids, dependencies, cycles, sub-protocol references and cycles. |
+| `src/validate.js` | `validateProtocol`: shape, ids, decisions, dependencies, conditions (`checkConditions`), cycles (same-phase conditions included), sub-protocol references and cycles. `STEP_TYPES`, `DECIDERS`. |
 | `src/identity.js` | `actorFromCaller`, `HUMAN`, `PLUGIN`, `requireSession`, `requireConductor`, `isAssigned`. |
-| `src/gating.js` | Pure rules over a run: `phaseLocked`, `depsDone`, `phaseStatus`, `runDone`, `viewStatus`, `dependentsClosure`, `progress`, `quorumTally`. |
+| `src/gating.js` | Pure rules over a run: `conditionOf` / `phaseConditionOf` (a condition resolved to `active`/`pending`/`skipped` with its root decision and option), `isSkipped`, `isSettled` (done or skipped), `phaseLocked`, `depsDone`, `phaseStatus`, `runDone`, `viewStatus`, `dependentsClosure`, `progress`, `quorumTally`. Each takes an optional `stepIndex` so a view builds it once. |
 | `src/engine.js` | Every operation, the transaction, `settle`, the reopen cascade and the command-check lifecycle. Emits `change` events. |
 | `src/trail.js` | The bounded trail: `appendTrail` (summarizes submissions and attestations, trims to `TRAIL_MAX_ENTRIES`, counts `trailDropped`), `submissionSummary`, `dropOutputTails`. Used by the engine, the notifier and store recovery. |
 | `src/sanitize.js` | Text safety: `terminalSafe` (MCP text replies and every refusal), `scrubDeep` (refusal details), `messageTitle` (titles in conductor messages). |
@@ -58,7 +58,10 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
                        items? /* checklist */, attestations? /* quorum */, check? /* command */, childRunId? /* subprotocol */ } } }
 ```
 
-- Stored step status is `open`, `in-progress`, `proof-submitted` or `done`. `locked` is derived by `viewStatus`.
+- Stored step status is `open`, `in-progress`, `proof-submitted` or `done`. `locked`, `pending` and `skipped` are derived by `viewStatus`.
+- **Skipped is derived, never stored.** It is a pure function of the decision step's stored `signoff.option` (`conditionOf`). A decision is final once done, so the derived state never changes after it is known, and a run carries no field for it.
+- A decision's choice is `submission.option`, carried into `signoff` by `complete` and into `lastCleared` on a rejection. Every other submission has no `option` key (`makeSubmission`). A decision step's initial state is the plain one (no type field).
+- Protocols and runs stored without `when`, `decision` or `option` are exactly the unconditional shape: they load and run unchanged, with no migration (`tests/store.test.mjs`).
 - A child run copies its parent's `definitions` and takes its own `definition` from them. The protocol store is never read again for a running tree.
 
 ### Outbox message
@@ -78,7 +81,8 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 ## State machine and settle
 
 - Each operation checks its refusals in the order listed in [protocol.md](protocol.md), then applies its transition.
-- `gateBegin` (an open step in a locked phase) and `gateComplete` (phase unlocked and every dependency done) are the only gate checks.
+- `gateBegin` (for an open step: `requireApplies`, which refuses `STEP_SKIPPED` then `CONDITION_PENDING`, then a locked phase) and `gateComplete` (phase unlocked and every dependency settled) are the only gate checks. A pending conditional step cannot start, so a skipped step always has stored status `open` and no evidence, and `review_proof` / `attest` on it meet `NO_PENDING_PROOF`.
+- `requireOption` checks a decision submission's `option` (`submitProof`, `humanSignoff`); `requireNotHuman` refuses MCP actors on human steps and human-decided decisions.
 - `complete(st, submission, actor, event)` is the only path into `done`. It records `signoff = submission + acceptedBy/At` and appends the trail entry (a summary).
 - Every trail write goes through `appendTrail`. Before a reopen, rejection or quorum auto-reject clears a submission or sign-off, `keepCleared` moves it to the holder's (step's or item's) `lastCleared`, replacing the previous copy.
 - A run file's growth is therefore bounded per step by `TRAIL_MAX_ENTRIES` summarized entries, plus the current full submission or sign-off, plus one `lastCleared` copy (and the same per checklist item). `tests/bounds.test.mjs` loops the worker-only quorum cycle and the HTTP signoff/reopen cycle and pins the bound, with the arithmetic in a comment.
@@ -89,6 +93,8 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
      - done → settle the parent;
      - active → reopen the parent's subprotocol step (if done) through `reopenWithCascade`, then settle the parent.
 - Reopen: `reopenWithCascade` reopens the step, then every **done** step in `dependentsClosure`. Later phases re-lock implicitly, because `phaseLocked` is derived from stored statuses.
+- `dependentsClosure` never includes a decision nor passes through one, so every cascade stops at a decision: a direct reopen, an item reopen, and a child run's reopen propagated through `settle`.
+- **Decision finality** holds because the only ways out of `done` are a direct reopen (refused `DECISION_FINAL` for a decision), a cascade (stops at decisions), an item reopen (decisions have no items) and a child-run reopen (goes through `reopenWithCascade`). So every skipped or applying state under a done decision is stable, including across a re-lock of its phase.
 
 ## Command-check lifecycle
 
@@ -140,6 +146,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 - A restart is modelled by a second `makeEngine({dataDir})` on the same dir. No test boots `node server.js`. HTTP tests use `createServer` on port 0. `startServer(h, {distDir, sseMaxClients})` serves a fixture build; `tests/server.test.mjs` covers the dist allowlist and the 503, `tests/dist.test.mjs` the real build.
 - `npm run harness` drives the built page in Chromium against `fakeCc()` ([frontend.md](frontend.md#harness)).
 - `tests/mcp.test.mjs` validates every json reply against the tool's manifest `outputSchema`, using `tests/_jsonSchemaSubset.mjs`, a port of cc's `src/mcp/jsonSchemaSubset.ts`.
+- `tests/decision.test.mjs` covers decisions and conditions end to end: both deciders, pending and skipped refusals, finality and cascades (child runs included), phase and nested conditions, cross-phase branches, sub-protocol and quorum steps on branches, progress counts.
 - `tests/routes.test.mjs` parses the status table in `docs/protocol.md`, requires it to equal `HTTP_STATUS`, and drives every code through HTTP or `POST /api/mcp`.
 - `tests/limits.test.mjs` pins that the worst-case submission body (every char JSON-escaped to 6 bytes) fits `HTTP_BODY_MAX_BYTES`.
 - `tests/manifest.test.mjs` re-checks the manifest against cc's flat input-schema subset (`checkSchemaSubset` in cc's `src/plugins/manifest.ts`) and pins `CHECK_WAIT_MS` < `mcp.timeoutMs` ≤ cc's `MCP_TIMEOUT_CAP`.
