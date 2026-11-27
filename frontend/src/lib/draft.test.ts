@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   addItem, addPhase, addStep, fromProtocol, idsInUse, moveItem, movePhase, moveStep, moveStepToPhase, newDraft, removeItem, removePhase,
   removeStep, renameStepId, setItem, setPhase, setStep, setStepType, toBody, toggleDependency, type Draft,
+  addOption, addStepToBranch, canMoveStep, decisionsBefore, moveOption, removeOption, setOption, setPhaseCondition, setStepCondition,
+  togglePhaseConditionOption, toggleStepConditionOption,
 } from './draft.ts';
+import type { StepDef } from './types.ts';
 import { STEP_TYPE_INFO } from './stepTypes.ts';
 
 const step = (id: string, dependsOn: string[] = []) => ({ id, title: id, dod: '', type: 'freeform' as const, dependsOn, artifactsRequired: false });
@@ -72,7 +75,7 @@ describe('draft operations', () => {
   it('every type’s info agrees with the field setStepType installs', () => {
     for (const [type, info] of Object.entries(STEP_TYPE_INFO)) {
       const s = setStepType(base(), 0, 0, type as keyof typeof STEP_TYPE_INFO).phases[0]!.steps[0]!;
-      const present = (['items', 'command', 'quorum', 'protocolId'] as const).filter((k) => s[k] !== undefined);
+      const present = (['items', 'command', 'quorum', 'protocolId', 'decision'] as const).filter((k) => s[k] !== undefined);
       expect(present).toEqual(info.field ? [info.field] : []);
     }
   });
@@ -145,5 +148,120 @@ describe('toBody / fromProtocol', () => {
     expect(Object.keys(d).sort()).toEqual(['description', 'name', 'phases']);
     d.phases[0]!.steps[0]!.title = 'changed';
     expect(rec.phases[0]!.steps[0]!.title).toBe('design');
+  });
+});
+
+// ---- decisions and conditions ----
+const dec = (id: string, options = ['a', 'b'], when?: [string, ...string[]]): StepDef => ({
+  ...step(id), type: 'decision', decision: { question: 'q', decider: 'human', options: options.map((o) => ({ id: o, label: o.toUpperCase() })) },
+  ...(when ? { when: { step: when[0], options: when.slice(1) } } : {}),
+});
+const on = (id: string, d: string, ...options: string[]): StepDef => ({ ...step(id), when: { step: d, options } });
+const branchy = (): Draft => ({
+  name: 'B',
+  description: '',
+  phases: [
+    { id: 'p1', title: 'P1', steps: [step('pre'), dec('dd'), on('sa', 'dd', 'a'), on('sb', 'dd', 'b'), step('post')] },
+    { id: 'p2', title: 'P2', when: { step: 'dd', options: ['a'] }, steps: [on('later', 'dd', 'a', 'b')] },
+  ],
+});
+const ids = (d: Draft, pi = 0) => d.phases[pi]!.steps.map((s) => s.id);
+const whens = (d: Draft) => Object.fromEntries(d.phases.flatMap((p) => [[`phase:${p.id}`, p.when ?? null], ...p.steps.map((s) => [s.id, s.when ?? null])]));
+
+// Invariant: no condition is left naming a step that is not a decision, or an option the decision does not have.
+describe('decision and condition operations', () => {
+  it('removing a decision drops every condition on it, phase conditions included', () => {
+    const w = whens(removeStep(branchy(), 0, 1));
+    expect([w.sa, w.sb, w.later, w['phase:p2']]).toEqual([null, null, null, null]);
+  });
+
+  it('removing the phase holding a decision drops the conditions on it', () => {
+    const d = { ...branchy(), phases: [{ id: 'p0', title: 'P0', steps: [step('zero')] }, ...branchy().phases] };
+    expect(whens(removePhase(d, 1))).toEqual({ 'phase:p0': null, zero: null, 'phase:p2': null, later: null });
+  });
+
+  it('changing a decision to another type strips its options and the conditions on it', () => {
+    const d = setStepType(branchy(), 0, 1, 'freeform');
+    expect(d.phases[0]!.steps[1]).not.toHaveProperty('decision');
+    expect(whens(d).sa).toBeNull();
+  });
+
+  it('removing an option drops it from every condition, and the condition once none is left; a decision keeps two options', () => {
+    let d = addOption(branchy(), 0, 1);
+    expect(d.phases[0]!.steps[1]!.decision!.options.map((o) => o.id)).toEqual(['a', 'b', 'option-3']);
+    d = removeOption(d, 0, 1, 1);
+    expect([whens(d).sb, whens(d).later]).toEqual([null, { step: 'dd', options: ['a'] }]);
+    expect(removeOption(branchy(), 0, 1, 0)).toEqual(branchy());
+  });
+
+  it('renaming an option id rewrites the conditions naming it; a blank or duplicate id is ignored', () => {
+    const d = setOption(branchy(), 0, 1, 0, { id: 'alpha', label: 'Alpha' });
+    expect(d.phases[0]!.steps[1]!.decision!.options[0]).toEqual({ id: 'alpha', label: 'Alpha' });
+    expect([whens(d).sa, whens(d).later, whens(d)['phase:p2']]).toEqual([{ step: 'dd', options: ['alpha'] }, { step: 'dd', options: ['alpha', 'b'] }, { step: 'dd', options: ['alpha'] }]);
+    for (const id of ['', 'b']) expect(setOption(branchy(), 0, 1, 0, { id }).phases[0]!.steps[1]!.decision!.options[0]!.id).toBe('a');
+  });
+
+  it('moveOption reorders options without touching conditions', () => {
+    const d = moveOption(branchy(), 0, 1, 0, 1);
+    expect(d.phases[0]!.steps[1]!.decision!.options.map((o) => o.id)).toEqual(['b', 'a']);
+    expect(whens(d)).toEqual(whens(branchy()));
+  });
+
+  it('renaming a decision step rewrites every condition on it', () => {
+    const w = whens(renameStepId(branchy(), 0, 1, 'choice'));
+    expect([w.sa, w.later, w['phase:p2']].map((x) => x?.step)).toEqual(['choice', 'choice', 'choice']);
+  });
+
+  it('conditions: set, toggle options (never the last one), clear', () => {
+    let d = setStepCondition(branchy(), 0, 4, { step: 'dd', options: ['b'] });
+    d = toggleStepConditionOption(d, 0, 4, 'a');
+    expect(d.phases[0]!.steps[4]!.when).toEqual({ step: 'dd', options: ['b', 'a'] });
+    d = toggleStepConditionOption(toggleStepConditionOption(d, 0, 4, 'b'), 0, 4, 'a');
+    expect(d.phases[0]!.steps[4]!.when).toEqual({ step: 'dd', options: ['a'] });
+    expect(setStepCondition(d, 0, 4, null).phases[0]!.steps[4]).not.toHaveProperty('when');
+    let p = togglePhaseConditionOption(branchy(), 1, 'b');
+    expect(p.phases[1]!.when).toEqual({ step: 'dd', options: ['a', 'b'] });
+    p = togglePhaseConditionOption(togglePhaseConditionOption(p, 1, 'a'), 1, 'b');
+    expect(p.phases[1]!.when).toEqual({ step: 'dd', options: ['b'] });
+    expect(setPhaseCondition(p, 1, null).phases[1]).not.toHaveProperty('when');
+  });
+
+  it('decisionsBefore lists earlier phases’ decisions, and with a step index the earlier ones of its own phase', () => {
+    const d = branchy();
+    expect(decisionsBefore(d, 0, 1).map((s) => s.id)).toEqual([]);
+    expect(decisionsBefore(d, 0, 2).map((s) => s.id)).toEqual(['dd']);
+    expect(decisionsBefore(d, 0).map((s) => s.id)).toEqual([]);
+    expect(decisionsBefore(d, 1).map((s) => s.id)).toEqual(['dd']);
+  });
+
+  it('addStepToBranch adds a conditioned step after the decision’s branch, or at the end of the phase for an earlier phase’s decision', () => {
+    let d = addStepToBranch(branchy(), 0, 'dd', 'b');
+    expect(ids(d)).toEqual(['pre', 'dd', 'sa', 'sb', 'step-6', 'post']);
+    expect(d.phases[0]!.steps[4]!.when).toEqual({ step: 'dd', options: ['b'] });
+    d = addStepToBranch(d, 1, 'dd', 'a');
+    expect(d.phases[1]!.steps.map((s) => [s.id, s.when])).toEqual([['later', { step: 'dd', options: ['a', 'b'] }], ['step-2', { step: 'dd', options: ['a'] }]]);
+  });
+
+  it('a nested decision’s steps count as its parent’s branch', () => {
+    const d: Draft = { name: '', description: '', phases: [{ id: 'p', title: 'P', steps: [dec('d1'), dec('d2', ['x', 'y'], ['d1', 'a']), on('sx', 'd2', 'x'), step('post')] }] };
+    expect(ids(addStepToBranch(d, 0, 'd1', 'b'))).toEqual(['d1', 'd2', 'sx', 'step-5', 'post']);
+  });
+
+  it('moveStep moves a decision with its branch, swaps steps within a branch, and never lifts a step above its decision', () => {
+    const d = branchy();
+    expect(ids(moveStep(d, 0, 1, -1))).toEqual(['dd', 'sa', 'sb', 'pre', 'post']);
+    expect(ids(moveStep(d, 0, 1, 1))).toEqual(['pre', 'post', 'dd', 'sa', 'sb']);
+    expect(ids(moveStep(d, 0, 3, -1))).toEqual(['pre', 'dd', 'sb', 'sa', 'post']);
+    expect(moveStep(d, 0, 2, -1)).toBe(d);
+    expect([canMoveStep(d, 0, 2, -1), canMoveStep(d, 0, 2, 1), canMoveStep(d, 0, 1, -1), canMoveStep(d, 0, 4, 1)]).toEqual([false, true, true, false]);
+  });
+
+  it('toBody sends when only where set, and a decision as {question, decider, options}', () => {
+    const body = toBody(branchy());
+    expect(body.phases[0]).not.toHaveProperty('when');
+    expect(body.phases[1]!.when).toEqual({ step: 'dd', options: ['a'] });
+    expect(body.phases[0]!.steps[0]).not.toHaveProperty('when');
+    expect(body.phases[0]!.steps[1]!.decision).toEqual({ question: 'q', decider: 'human', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] });
+    expect(toBody(setStepType(branchy(), 0, 1, 'freeform')).phases[0]!.steps[1]).not.toHaveProperty('decision');
   });
 });

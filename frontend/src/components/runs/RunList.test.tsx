@@ -12,7 +12,7 @@ let user: ReturnType<typeof world>['user'];
 beforeEach(() => { ({ user } = world()); });
 
 const routes = () => ({
-  'GET api/runs': { runs: [brief(), brief(undefined, { id: 'r-bbbbbbbbbb', title: 'Child', parent: { runId: 'r-0123456789', stepId: 'child' }, conductorSessionId: null, project: null, progress: { steps: 3, stepsDone: 3, phases: 1, phasesComplete: 1 }, status: 'done' })] },
+  'GET api/runs': { runs: [brief(), brief(undefined, { id: 'r-bbbbbbbbbb', title: 'Child', parent: { runId: 'r-0123456789', stepId: 'child' }, conductorSessionId: null, project: null, progress: { steps: 3, stepsDone: 3, phases: 1, phasesComplete: 1, stepsSkipped: 0, phasesSkipped: 0 }, status: 'done' })] },
   'GET api/protocols': { protocols: [summary()] },
   'GET api/conductors': { conductors },
 });

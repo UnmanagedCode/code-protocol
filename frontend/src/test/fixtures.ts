@@ -40,7 +40,7 @@ export const summary = (t: Text = same, over: Partial<ProtocolSummary> = {}): Pr
 export const brief = (t: Text = same, over: Partial<RunBrief> = {}): RunBrief => ({
   id: 'r-0123456789', title: t('Release 1.0'), protocolId: 'p-0123456789', protocolName: t('Release'), status: 'active',
   conductorSessionId: 'c0nd0001', project: t('demo'), worktree: null, parent: null,
-  progress: { steps: 8, stepsDone: 2, phases: 2, phasesComplete: 1 }, createdAt: AT, completedAt: null, ...over,
+  progress: { steps: 8, stepsDone: 2, phases: 2, phasesComplete: 1, stepsSkipped: 0, phasesSkipped: 0 }, createdAt: AT, completedAt: null, ...over,
 });
 
 export function submission(t: Text = same, over: Partial<Submission> = {}): Submission {
@@ -61,7 +61,7 @@ export const check = (t: Text = same, over: Partial<CheckResult> = {}): CheckRes
 });
 
 const base = (id: string, title: string, type: StepView['type'], over: Partial<StepView> = {}): StepView => ({
-  id, title, type, dod: '', status: 'open', locked: false, dependsOn: [], depsDone: true, artifactsRequired: false,
+  id, title, type, dod: '', status: 'open', locked: false, dependsOn: [], depsDone: true, artifactsRequired: false, when: null, condition: null,
   submission: null, signoff: null, lastCleared: null, ...over,
 });
 
@@ -81,7 +81,7 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
   const run: RunView = {
     ...brief(t),
     phases: [
-      { id: 'build', title: t('Build'), status: 'active', steps: [
+      { id: 'build', title: t('Build'), status: 'active', when: null, condition: null, steps: [
         base('design', t('Design'), 'freeform', {
           status: 'done', dod: t('Design is done'), signoff: doneSubmission,
           lastCleared: { event: 'reopened', at: AT, by: HUMAN, submission: submission(t, { proof: t('Older proof') }) },
@@ -95,7 +95,7 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
           trail: [], trailDropped: 0,
         }),
       ] },
-      { id: 'ship', title: t('Ship'), status: 'locked', steps: [
+      { id: 'ship', title: t('Ship'), status: 'locked', when: null, condition: null, steps: [
         base('approve', t('Approve'), 'human', { status: 'locked', locked: true, artifactsRequired: true, trail: [], trailDropped: 0 }),
         base('review', t('Review'), 'checklist', {
           status: 'in-progress', locked: true,
@@ -122,8 +122,8 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
 /** A run with no evidence: every step untouched. */
 export function bareRun(over: Partial<RunView> = {}): RunView {
   return {
-    ...brief(same, { progress: { steps: 2, stepsDone: 0, phases: 1, phasesComplete: 0 } }),
-    phases: [{ id: 'only', title: 'Only', status: 'active', steps: [
+    ...brief(same, { progress: { steps: 2, stepsDone: 0, phases: 1, phasesComplete: 0, stepsSkipped: 0, phasesSkipped: 0 } }),
+    phases: [{ id: 'only', title: 'Only', status: 'active', when: null, condition: null, steps: [
       base('human-step', 'Human step', 'human', { trail: [], trailDropped: 0 }),
       base('free', 'Free', 'freeform', { trail: [], trailDropped: 0 }),
     ] }],
