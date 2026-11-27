@@ -66,7 +66,7 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
       {block.conflict ? (
         <>
           {r.showConflict && (
-            <Alert variant="warning" role="status">
+            <Alert data-arrow-obstacle variant="warning" role="status">
               <p className="col-start-2">No column order keeps every multi-option step’s options side by side: {block.conflict.join(', ')}. Shown as a list.</p>
             </Alert>
           )}

@@ -89,6 +89,19 @@ async function assertNoOverflow(page, label) {
   assert.deepEqual(o.wide, [], `${label}: content overflows its box`);
 }
 
+// After a layout change the arrows recompute on a ResizeObserver: wait until every path starts and ends on its cards'
+// current right-edge midpoints (within 1 px).
+async function arrowsSettled(page, label) {
+  await until(() => page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].every((p) => {
+    const m = p.getScreenCTM();
+    const at = (len) => new DOMPoint(p.getPointAtLength(len).x, p.getPointAtLength(len).y).matrixTransform(m);
+    const section = p.closest('section');
+    const tip = (id) => { const r = section.querySelector(`[data-step-id="${id}"]`).getBoundingClientRect(); return [r.right, (r.top + r.bottom) / 2]; };
+    const near = (q, [x, y]) => Math.hypot(q.x - x, q.y - y) <= 1;
+    return near(at(0), tip(p.dataset.from)) && near(at(p.getTotalLength()), tip(p.dataset.to));
+  })), `${label}: arrows recomputed`);
+}
+
 // Wide viewports put the step panel beside the board, narrow ones (below lg) stack it under the board.
 async function assertPanelPlacement(page, label) {
   const [b, d, w] = [await board(page).boundingBox(), await details(page).boundingBox(), page.viewportSize().width];
@@ -141,6 +154,7 @@ async function assertBranchLayout(page, label) {
 // phase; inside its own two cards only the arrowhead end may lie (within 4 px of that card's right-edge midpoint).
 // Every path is sampled each 1 px of its length (1 px inset on every box).
 async function assertArrowsClear(page, label) {
+  await arrowsSettled(page, label);
   const crossings = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].flatMap((p) => {
     const m = p.getScreenCTM();
     const len = p.getTotalLength();
@@ -504,7 +518,7 @@ async function main() {
     // A decision whose second option is empty, between steps that depend across it: arrows clear the headers and footers.
     const sparse = await http('POST', '/api/protocols', { name: 'Sparse branch', phases: [{ id: 'only', title: 'Only', steps: [
       { id: 'top', title: 'Top', type: 'freeform', dependsOn: ['alpha'] },
-      { id: 'choose', title: 'Choose', type: 'decision', decision: { question: 'Which?', decider: 'human', options: [{ id: 'a', label: 'Option A' }, { id: 'b', label: 'Option B' }] } },
+      { id: 'choose', title: 'Choose', type: 'decision', decision: { question: 'Which?', decider: 'human', options: [{ id: 'a', label: 'Option A' }, { id: 'b', label: `Option B ${'x'.repeat(191)}` }] } },
       { id: 'alpha', title: 'Alpha', type: 'freeform', dependsOn: ['choose'], when: { step: 'choose', options: ['a'] } },
       { id: 'rejoin', title: 'Rejoin', type: 'freeform', dependsOn: ['alpha'] },
     ] }] });
@@ -513,8 +527,11 @@ async function main() {
     await page.locator('path[data-from="choose"][data-to="alpha"]').waitFor({ state: 'attached' });
     for (const size of [DESKTOP, NARROW, { width: 360, height: 800 }]) {
       await page.setViewportSize(size);
-      await page.waitForTimeout(50);
       await assertArrowsClear(page, `sparse branch at ${size.width}`);
+      // A 200-character option label is cut to one line in its "Add step to" button, its full text kept as the name.
+      const footer = page.getByRole('button', { name: `Add step to Option B ${'x'.repeat(191)}`, exact: true });
+      const fb = await footer.boundingBox();
+      assert.ok(fb.height <= 40, `sparse branch at ${size.width}: the long-label footer is one line (${fb.height}px)`);
     }
     await page.setViewportSize(DESKTOP);
     await shot(page, '18-editor-sparse-branch');

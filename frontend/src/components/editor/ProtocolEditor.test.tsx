@@ -415,3 +415,32 @@ describe('decisions and branches', () => {
     expect(putBody(s).phases[0]!.steps[1]).not.toHaveProperty('when');
   });
 });
+
+// Invariant: everything inside a phase's step list that an arrow must not cross, other than a card, is marked
+// data-arrow-obstacle (the router only measures cards and marked elements).
+describe('arrow obstacles', () => {
+  it('marks column headers, footers, the conflict warning, the "Branches of" and "on <options>" lines and move controls', async () => {
+    await open({ [`GET api/protocols/${ID}`]: { protocol: branching(
+      [
+        choose([opt('a', 'Alpha'), opt('b', 'Beta'), opt('c', 'Gamma')]),
+        st('ab', 'AB', { when: { step: 'choose', options: ['a', 'b'] } }),
+        st('bc', 'BC', { when: { step: 'choose', options: ['b', 'c'] } }),
+        st('ca', 'CA', { when: { step: 'choose', options: ['c', 'a'] } }),
+      ],
+      [st('ship-a', 'Ship A', { when: { step: 'choose', options: ['a'] } }), st('ship-b', 'Ship B', { when: { step: 'choose', options: ['b'] } })],
+    ) } });
+    const marked = (el: Element | null) => el?.closest('[data-arrow-obstacle]') ?? null;
+    const build = phaseOf('Build');
+    const ship = phaseOf('Ship');
+    for (const header of [...build.querySelectorAll('[data-option-id]'), ...ship.querySelectorAll('[data-option-id]')]) expect(header.hasAttribute('data-arrow-obstacle')).toBe(true);
+    for (const footer of [...within(build).getAllByRole('button', { name: /^Add step to / }), ...within(ship).getAllByRole('button', { name: /^Add step to / })]) expect(marked(footer)).not.toBeNull();
+    expect(marked(within(build).getByRole('status'))).not.toBeNull();
+    expect(marked(within(ship).getByText(/^Branches of/))).not.toBeNull();
+    const onLines = within(build).getAllByText(/^on /);
+    expect(onLines).toHaveLength(3);
+    for (const line of onLines) expect(marked(line)).not.toBeNull();
+    for (const move of [...build.querySelectorAll('button[aria-label^="Move step"]'), ...ship.querySelectorAll('button[aria-label^="Move step"]')]) expect(marked(move)).not.toBeNull();
+    // Cards themselves are measured through data-step-id, not marked.
+    expect(build.querySelector('[data-step-id="ab"]')!.hasAttribute('data-arrow-obstacle')).toBe(false);
+  });
+});

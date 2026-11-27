@@ -80,10 +80,11 @@ export function PhaseColumn({ draft, pi, selectedId, errors, onChange, onSelect 
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-auto min-h-8 w-full py-1 whitespace-normal"
+                className="w-full"
+                title={`Add step to ${lookup.optionLabel(decisionId, optionId)}`}
                 onClick={() => onChange(addStepToBranch(draft, pi, decisionId, optionId))}
               >
-                <PlusIcon /><span className="min-w-0 break-words">Add step to {lookup.optionLabel(decisionId, optionId)}</span>
+                <PlusIcon /><span className="min-w-0 truncate">Add step to {lookup.optionLabel(decisionId, optionId)}</span>
               </Button>
             ),
           }}

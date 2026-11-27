@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrowPaths, BOW_STEP } from './arrows.ts';
+import { arrowPaths, BOW_STEP, MAX_ROUTED, MIN_SEPARATION } from './arrows.ts';
 
 const cards = {
   a: { top: 0, bottom: 40, right: 200 },
@@ -116,23 +116,25 @@ function segments(d: string) {
   const pts = [...d.matchAll(/[ML] (\S+) (\S+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
   return d.includes('C') ? [] : pts.slice(1).map((q, i) => [pts[i]!, q] as const);
 }
-/** The longest run any two distinct edges share along the same line, in px. */
-function maxShared(paths: { d: string }[]) {
-  let worst = 0;
+/**
+ * Where two arrows with no card in common run parallel and overlapping (more than 1 px) closer than MIN_SEPARATION,
+ * centre to centre. Arrows sharing a card may form a trunk and are not compared.
+ */
+function tooClose(paths: { from: string; to: string; d: string }[]) {
+  const out: string[] = [];
   for (let i = 0; i < paths.length; i++) for (let j = i + 1; j < paths.length; j++) {
-    let shared = 0;
-    for (const [p1, p2] of segments(paths[i]!.d)) for (const [q1, q2] of segments(paths[j]!.d)) {
-      const horizontal = p1[1] === p2[1] && q1[1] === q2[1] && Math.abs(p1[1] - q1[1]) < 1;
-      const vertical = p1[0] === p2[0] && q1[0] === q2[0] && Math.abs(p1[0] - q1[0]) < 1;
-      if (!horizontal && !vertical) continue;
-      const k = horizontal ? 0 : 1;
-      const lo = Math.max(Math.min(p1[k], p2[k]), Math.min(q1[k], q2[k]));
-      const hi = Math.min(Math.max(p1[k], p2[k]), Math.max(q1[k], q2[k]));
-      shared += Math.max(0, hi - lo);
+    const [p, q] = [paths[i]!, paths[j]!];
+    if ([p.from, p.to].some((e) => e === q.from || e === q.to)) continue;
+    for (const [p1, p2] of segments(p.d)) for (const [q1, q2] of segments(q.d)) {
+      const k = p1[1] === p2[1] && q1[1] === q2[1] ? 0 : p1[0] === p2[0] && q1[0] === q2[0] ? 1 : -1;
+      if (k === -1) continue;
+      const at = k === 0 ? 1 : 0;
+      const lo = Math.max(Math.min(p1[k]!, p2[k]!), Math.min(q1[k]!, q2[k]!));
+      const hi = Math.min(Math.max(p1[k]!, p2[k]!), Math.max(q1[k]!, q2[k]!));
+      if (hi - lo > 1 && Math.abs(p1[at]! - q1[at]!) < MIN_SEPARATION) out.push(`${p.from}>${p.to} and ${q.from}>${q.to} at ${p1[at]}/${q1[at]} over ${hi - lo}px`);
     }
-    worst = Math.max(worst, shared);
   }
-  return worst;
+  return out;
 }
 // Columns A (0–100) and B (108–208) with 8 px gaps; full-width cards span 0–208.
 const box = (left: number, right: number, top: number, bottom: number) => ({ left, right, top, bottom });
@@ -180,6 +182,7 @@ describe('arrowPaths around headers, controls and its own cards', () => {
     ];
     const paths = assertClear(cards, [['alpha', 'top'], ['choose', 'alpha'], ['alpha', 'rejoin']], obstacles);
     expect(paths.every((p) => p.d.includes(' L '))).toBe(true);
+    expect(tooClose(paths)).toEqual([]);
   });
 
   it('side-by-side siblings: alpha>beta enters Beta only at its right edge, from the gutter side', () => {
@@ -189,24 +192,57 @@ describe('arrowPaths around headers, controls and its own cards', () => {
     assertClear(cards, [['beta', 'alpha']]);
   });
 
-  it('nested columns: no two routed arrows share a line beyond a short stub', () => {
+  it('nested columns: unrelated routed arrows stay MIN_SEPARATION apart', () => {
     const cards = {
       d2: box(0, 100, 0, 40), tb: box(108, 208, 0, 40),
       sx: box(0, 46, 48, 88), sy: box(54, 100, 48, 88), tb2: box(108, 208, 48, 120),
       rejoin: box(0, 208, 128, 168),
     };
     const paths = assertClear(cards, [['sx', 'rejoin'], ['d2', 'sy'], ['sx', 'sy'], ['sy', 'tb'], ['tb', 'rejoin'], ['d2', 'rejoin'], ['sy', 'rejoin']]);
-    expect(maxShared(paths)).toBeLessThanOrEqual(8);
+    expect(tooClose(paths)).toEqual([]);
   });
 
-  it('six columns fanning into one step stay distinct', () => {
-    const cards: Boxes = { rejoin: box(0, 698, 88, 128) };
+  it('six columns, each feeding its own full-width step below, stay MIN_SEPARATION apart in channels and gutter', () => {
+    const cards: Boxes = {};
     const obstacles: Box4[] = [];
     for (let i = 0; i < 6; i++) {
       cards[`c${i}`] = box(i * 116 + 24, i * 116 + 108, 0, 40);
-      obstacles.push(box(i * 116, i * 116 + 20, 0, 40), box(i * 116, i * 116 + 108, 48, 72));
+      cards[`t${i}`] = box(24, 698, 88 + i * 48, 128 + i * 48);
+      obstacles.push(box(i * 116, i * 116 + 20, 0, 40), box(i * 116, i * 116 + 108, 48, 72), box(0, 20, 88 + i * 48, 128 + i * 48));
     }
-    const paths = assertClear(cards, Array.from({ length: 6 }, (_, i): [string, string] => [`c${i}`, 'rejoin']), obstacles);
-    expect(maxShared(paths)).toBeLessThanOrEqual(8);
+    const paths = assertClear(cards, Array.from({ length: 6 }, (_, i): [string, string] => [`c${i}`, `t${i}`]), obstacles);
+    expect(tooClose(paths)).toEqual([]);
+  });
+});
+
+// Invariant: routing cost stays bounded on dense phases: a 100-step, 6-column phase with its controls routes 500
+// dependencies in well under a frame budget and the most a phase can hold (every pair, 4,950) in well under seconds;
+// at most MAX_ROUTED edges are routed per call. The bounds are generous: they catch a return to quadratic work.
+describe('arrowPaths cost on a dense phase', () => {
+  const cards: Boxes = {};
+  const obstacles: Box4[] = [];
+  const ids: string[] = [];
+  const add = (id: string, b: Box4) => { cards[id] = b; ids.push(id); obstacles.push(box(b.left - 28, b.left - 4, b.top, b.bottom)); };
+  add('decision', box(28, 698, 0, 40));
+  for (let c = 0; c < 6; c++) obstacles.push(box(8 + c * 116, 100 + c * 116, 48, 72), box(8 + c * 116, 100 + c * 116, 848, 872));
+  for (let r = 0; r < 16; r++) for (let c = 0; c < 6; c++) add(`s${r}-${c}`, box(36 + c * 116, 100 + c * 116, 80 + r * 48, 120 + r * 48));
+  for (let k = 0; k < 3; k++) add(`j${k}`, box(28, 698, 880 + k * 48, 920 + k * 48));
+  const pairs: [string, string][] = [];
+  for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) pairs.push([ids[i]!, ids[j]!]);
+  const timed = (edges: [string, string][]) => {
+    const t = performance.now();
+    const paths = arrowPaths(cards, edges, { gutter: 8, maxBow: 28, obstacles });
+    return { ms: performance.now() - t, paths };
+  };
+
+  it('500 dependencies route in well under 200 ms, the full 4,950 in well under 2 s, routing at most MAX_ROUTED', () => {
+    expect(ids).toHaveLength(100);
+    const some = pairs.filter((_, k) => k % 9 === 0).slice(0, 500);
+    timed(some);
+    expect(timed(some).ms).toBeLessThan(200);
+    const all = timed(pairs);
+    expect(all.paths).toHaveLength(4950);
+    expect(all.ms).toBeLessThan(2000);
+    expect(all.paths.filter((p) => p.d.includes(' L ')).length).toBeLessThanOrEqual(MAX_ROUTED);
   });
 });
