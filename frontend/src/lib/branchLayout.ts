@@ -21,8 +21,8 @@ export type Block =
     rows: Cell[][];
     units: number;
   };
-/** A block placed in a branch: from 0-based column `col`, `span` columns wide. */
-export interface Cell { col: number; span: number; block: Block }
+/** A block placed in a branch: from 0-based column `col`, `span` columns wide, covering the option ids `options`. */
+export interface Cell { col: number; span: number; options: string[]; block: Block }
 export interface PhaseLayout { blocks: Block[]; units: number }
 
 /**
@@ -117,7 +117,7 @@ export function layoutPhase(phases: LayoutPhase[], pi: number): PhaseLayout {
     const columns = order ?? defined;
     const rows: Cell[][] = [];
     if (order === null) {
-      for (const c of children) rows.push([{ col: 0, span: columns.length, block: c.block() }]);
+      for (const c of children) rows.push([{ col: 0, span: columns.length, options: c.options!, block: c.block() }]);
       const units = Math.max(1, ...rows.map((r) => unitsOf(r[0]!.block)));
       return { kind: 'branch', decisionId, foreign: isForeign, columns, conflict: multi.map((c) => c.label), rows, units };
     }
@@ -129,7 +129,7 @@ export function layoutPhase(phases: LayoutPhase[], pi: number): PhaseLayout {
       const hi = Math.max(...at);
       const row = Math.max(...height.slice(lo, hi + 1));
       for (let k = lo; k <= hi; k++) height[k] = row + 1;
-      const cell: Cell = { col: lo, span: hi - lo + 1, block: c.block() };
+      const cell: Cell = { col: lo, span: hi - lo + 1, options: c.options!, block: c.block() };
       (rows[row] ??= []).push(cell);
       widest = Math.max(widest, Math.ceil(unitsOf(cell.block) / cell.span));
     }

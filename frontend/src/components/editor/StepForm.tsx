@@ -9,13 +9,15 @@ import { moveStepToPhase, removeStep, renameStepId, setStep, setStepType, toggle
 import { STEP_TYPE_INFO, STEP_TYPES } from '@/lib/stepTypes';
 import type { StepType } from '@/lib/types';
 import type { GroupedErrors } from '@/lib/validationErrors';
+import { ConditionFields } from './ConditionFields';
 import { ChecklistFields } from './typeFields/ChecklistFields';
 import { CommandFields } from './typeFields/CommandFields';
+import { DecisionFields } from './typeFields/DecisionFields';
 import { QuorumFields } from './typeFields/QuorumFields';
 import { SubprotocolFields } from './typeFields/SubprotocolFields';
 
 // The step paths the form shows beside a field; any other error on the step is listed at the top.
-const FIELD_PATHS = ['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', 'items', 'command', 'quorum', 'protocolId'];
+const FIELD_PATHS = ['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', 'items', 'command', 'quorum', 'protocolId', 'decision', 'when'];
 
 export function StepForm({ draft, pi, si, errors, selfId, onChange }: {
   draft: Draft;
@@ -65,6 +67,8 @@ export function StepForm({ draft, pi, si, errors, selfId, onChange }: {
       {step.type === 'command' && <CommandFields draft={draft} pi={pi} si={si} errors={errors} onChange={onChange} />}
       {step.type === 'quorum' && <QuorumFields draft={draft} pi={pi} si={si} errors={errors} onChange={onChange} />}
       {step.type === 'subprotocol' && <SubprotocolFields draft={draft} pi={pi} si={si} errors={errors} selfId={selfId} onChange={onChange} />}
+      {step.type === 'decision' && <DecisionFields draft={draft} pi={pi} si={si} errors={errors} onChange={onChange} />}
+      <ConditionFields draft={draft} pi={pi} si={si} id={`${uid}-condition`} label="Condition" errors={f('when')} onChange={onChange} />
       <fieldset className="grid gap-1.5">
         <legend className="mb-1.5 text-sm font-medium">Depends on</legend>
         {others.length === 0 && <p className="text-xs text-muted-foreground">No other step in this phase.</p>}

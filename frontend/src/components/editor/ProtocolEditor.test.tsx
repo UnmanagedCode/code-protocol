@@ -34,7 +34,7 @@ describe('the board and the step form', () => {
     expect(within(phaseOf('Build')).getByRole('button', { name: /Implement/ }).textContent).toContain('depends on: design');
   });
 
-  const TYPE_LABELS = ['Checklist items', 'Shell command', 'Project (optional)', 'Worktree (optional)', 'Timeout (seconds, optional)', 'Approvals required', 'Attesters (of)', 'Sub-protocol'];
+  const TYPE_LABELS = ['Checklist items', 'Shell command', 'Project (optional)', 'Worktree (optional)', 'Timeout (seconds, optional)', 'Approvals required', 'Attesters (of)', 'Sub-protocol', 'Question', 'Decided by', 'Options'];
   const ARTIFACTS = 'Proof must include artifacts';
   it.each([
     ['freeform', [], true],
@@ -43,6 +43,7 @@ describe('the board and the step form', () => {
     ['command', ['Shell command', 'Project (optional)', 'Worktree (optional)', 'Timeout (seconds, optional)'], false],
     ['quorum', ['Approvals required', 'Attesters (of)'], true],
     ['subprotocol', ['Sub-protocol'], false],
+    ['decision', ['Question', 'Decided by', 'Options'], true],
   ])('a %s step shows exactly its own type fields', async (type, labels, artifacts) => {
     await open();
     await user.click(within(phaseOf('Build')).getByRole('button', { name: /Design/ }));
@@ -334,5 +335,78 @@ describe('ProtocolList', () => {
     expect(await screen.findByRole('button', { name: /Renamed/ })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'New protocol' }));
     expect(location.search).toBe('?view=protocol&id=new');
+  });
+});
+
+// ---- decisions and branches ----
+const opt = (id: string, label: string) => ({ id, label });
+const st = (id: string, title: string, extra: object = {}) => ({ id, title, dod: '', type: 'freeform' as const, dependsOn: [] as string[], artifactsRequired: false, ...extra });
+const choose = (options = [opt('a', 'Alpha'), opt('b', 'Beta')]) => st('choose', 'Choose', { type: 'decision', decision: { question: 'Which?', decider: 'human', options } });
+const branching = (buildSteps: object[], shipSteps: object[] = [st('approve', 'Approve')]) => protocol(undefined, {
+  phases: [{ id: 'build', title: 'Build', steps: buildSteps }, { id: 'ship', title: 'Ship', steps: shipSteps }] as never,
+});
+const putBody = (s: Awaited<ReturnType<typeof open>>) => s.to(`PUT api/protocols/${ID}`)[0]!.body as ReturnType<typeof toBody>;
+const savedOk = { [`PUT api/protocols/${ID}`]: { protocol: protocol(undefined, { revision: 4 }) } };
+
+// Invariant: a decision's options are branch columns; "Add step to <option>" adds a step conditioned on that option
+// inside the branch; the step form and the phase header write `when`; an impossible column order is reported.
+describe('decisions and branches', () => {
+  it('turning a step into a decision shows its branch columns, and "Add step to" adds a step conditioned on that option', async () => {
+    await open();
+    await user.click(within(phaseOf('Build')).getByRole('button', { name: /Design/ }));
+    await user.selectOptions(screen.getByLabelText('Type'), 'decision');
+    await user.type(screen.getByLabelText('Question'), 'Which way?');
+    const group = within(phaseOf('Build')).getByRole('group', { name: 'Branch: Design' });
+    await user.click(within(group).getByRole('button', { name: 'Add step to Option B' }));
+    const added = within(group).getByRole('button', { name: /Step 4/ });
+    expect(added.textContent).toContain('when Design = Option B');
+    expect(added.closest('[data-branch]')!.getAttribute('data-branch')).toBe('design');
+  });
+
+  it('checking a second option in the step form puts both in the saved condition', async () => {
+    const s = await open({ [`GET api/protocols/${ID}`]: { protocol: branching([choose(), st('sa', 'On alpha', { when: { step: 'choose', options: ['a'] } }), st('after', 'After')]) }, ...savedOk });
+    await user.click(within(phaseOf('Build')).getByRole('button', { name: /On alpha/ }));
+    const form = screen.getByRole('form', { name: /Step:/ });
+    expect((within(form).getByLabelText('Condition') as HTMLSelectElement).value).toBe('choose');
+    await user.click(within(form).getByRole('checkbox', { name: /Beta/ }));
+    expect(within(phaseOf('Build')).getByRole('button', { name: /On alpha/ }).textContent).toContain('when Choose = Alpha, Beta');
+    await save();
+    await settle();
+    expect(putBody(s).phases[0]!.steps[1]!.when).toEqual({ step: 'choose', options: ['a', 'b'] });
+    expect(putBody(s).phases[0]!.steps[2]).not.toHaveProperty('when');
+  });
+
+  it('a set of multi-option steps no column order can keep adjacent is reported, and the branch is shown as a list', async () => {
+    await open({ [`GET api/protocols/${ID}`]: { protocol: branching([
+      choose([opt('a', 'Alpha'), opt('b', 'Beta'), opt('c', 'Gamma')]),
+      st('ab', 'AB', { when: { step: 'choose', options: ['a', 'b'] } }),
+      st('bc', 'BC', { when: { step: 'choose', options: ['b', 'c'] } }),
+      st('ca', 'CA', { when: { step: 'choose', options: ['c', 'a'] } }),
+    ]) } });
+    const status = within(within(phaseOf('Build')).getByRole('group', { name: 'Branch: Choose' })).getByRole('status');
+    expect(status.textContent).toContain('No column order keeps every multi-option step’s options side by side: ab, bc, ca');
+  });
+
+  it('the phase "Applies" control writes the phase condition', async () => {
+    const s = await open({ [`GET api/protocols/${ID}`]: { protocol: branching([choose(), st('after', 'After')]) }, ...savedOk });
+    expect(within(phaseOf('Build')).queryByLabelText('Applies')).toBeNull();
+    await user.selectOptions(within(phaseOf('Ship')).getByLabelText('Applies'), 'choose');
+    await user.click(within(phaseOf('Ship')).getByRole('checkbox', { name: /Beta/ }));
+    await user.click(within(phaseOf('Ship')).getByRole('checkbox', { name: /Alpha/ }));
+    await save();
+    await settle();
+    expect(putBody(s).phases[1]!.when).toEqual({ step: 'choose', options: ['b'] });
+  });
+
+  it('a decision’s options are edited in the form; removing one drops it from the conditions', async () => {
+    const s = await open({ [`GET api/protocols/${ID}`]: { protocol: branching([choose(), st('sb', 'On beta', { when: { step: 'choose', options: ['b'] } })]) }, ...savedOk });
+    await user.click(within(phaseOf('Build')).getByRole('button', { name: /^Choose/ }));
+    const form = screen.getByRole('form', { name: /Step:/ });
+    await user.click(within(form).getByRole('button', { name: 'Add option' }));
+    await user.click(within(form).getByRole('button', { name: 'Remove option 2' }));
+    await save();
+    await settle();
+    expect(putBody(s).phases[0]!.steps[0]!.decision!.options.map((o) => o.id)).toEqual(['a', 'option-3']);
+    expect(putBody(s).phases[0]!.steps[1]).not.toHaveProperty('when');
   });
 });

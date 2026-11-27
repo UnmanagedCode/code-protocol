@@ -1,4 +1,4 @@
-import type { Actor, CheckResult, Protocol, ProtocolSummary, RunBrief, RunView, StepView, Submission, TrailEntry } from '@/lib/types';
+import type { Actor, CheckResult, ConditionView, Decider, Protocol, ProtocolSummary, RunBrief, RunView, StepView, Submission, TrailEntry } from '@/lib/types';
 
 /** Maps a user-authored string; tests use it to set every user string to a payload. */
 export type Text = (s: string) => string;
@@ -128,6 +128,41 @@ export function bareRun(over: Partial<RunView> = {}): RunView {
       base('free', 'Free', 'freeform', { trail: [], trailDropped: 0 }),
     ] }],
     ...over,
+  };
+}
+
+/**
+ * A run that branches on decision `choose` (Alpha = a, Beta = b): Build holds the decision, `alpha-step` on a,
+ * `beta-step` on b and an unconditioned `after`; phase Late applies on b only. `chosen` null: not decided yet.
+ */
+export function decisionRun(chosen: 'a' | 'b' | null, t: Text = same, decider: Decider = 'human'): RunView {
+  const options = [{ id: 'a', label: t('Alpha') }, { id: 'b', label: t('Beta') }];
+  const label = (o: string | null) => options.find((x) => x.id === o)?.label ?? null;
+  const cond = (on: string): ConditionView => ({
+    state: chosen === null ? 'pending' : chosen === on ? 'active' : 'skipped',
+    decisionId: 'choose', decisionTitle: t('Choose'), option: chosen, optionLabel: label(chosen),
+  });
+  const branchStatus = (on: string): StepView['status'] => (chosen === null ? 'pending' : chosen === on ? 'open' : 'skipped');
+  const doneDecision = chosen === null ? {} : {
+    signoff: submission(t, { proof: t('Alpha is cheaper'), option: chosen, artifacts: [], submittedBy: HUMAN, acceptedBy: HUMAN, acceptedAt: AT }),
+  };
+  return {
+    ...brief(t, { progress: { steps: 4 + 1, stepsDone: chosen ? 1 : 0, stepsSkipped: chosen === 'a' ? 2 : chosen === 'b' ? 1 : 0, phases: 2, phasesComplete: 0, phasesSkipped: chosen === 'a' ? 1 : 0 } }),
+    phases: [
+      { id: 'build', title: t('Build'), status: 'active', when: null, condition: null, steps: [
+        base('choose', t('Choose'), 'decision', {
+          status: chosen ? 'done' : 'open', ...doneDecision,
+          decision: { question: t('Which way?'), decider, options, chosen },
+          trail: [], trailDropped: 0,
+        }),
+        base('alpha-step', t('Alpha step'), 'freeform', { status: branchStatus('a'), when: { step: 'choose', options: ['a'] }, condition: cond('a'), trail: [], trailDropped: 0 }),
+        base('beta-step', t('Beta step'), 'freeform', { status: branchStatus('b'), when: { step: 'choose', options: ['b'] }, condition: cond('b'), trail: [], trailDropped: 0 }),
+        base('after', t('After'), 'freeform', { trail: [], trailDropped: 0 }),
+      ] },
+      { id: 'late', title: t('Late'), status: chosen === 'a' ? 'skipped' : 'locked', when: { step: 'choose', options: ['b'] }, condition: cond('b'), steps: [
+        base('late-step', t('Late step'), 'freeform', { status: chosen === 'a' ? 'skipped' : chosen === null ? 'pending' : 'locked', locked: true, condition: cond('b'), trail: [], trailDropped: 0 }),
+      ] },
+    ],
   };
 }
 

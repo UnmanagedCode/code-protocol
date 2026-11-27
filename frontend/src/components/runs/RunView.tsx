@@ -5,14 +5,14 @@ import { useLiveEvents } from '@/hooks/useLiveEvents';
 import { useResource } from '@/hooks/useResource';
 import { useState } from 'react';
 import { endpoints } from '@/lib/endpoints';
-import { target } from '@/lib/format';
+import { stepCount, target } from '@/lib/format';
 import { go } from '@/lib/route';
 import { runBadge } from '@/lib/statusStyle';
 import type { RunView } from '@/lib/types';
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { AssignConductor } from './AssignConductor';
 import { PhaseProgress } from './PhaseProgress';
-import { RunStepCard } from './RunStepCard';
+import { RunPhaseColumn } from './RunPhaseColumn';
 import { StepPanel } from './StepPanel';
 
 /** One run: its phases as columns of step cards, and the selected step's panel. */
@@ -35,7 +35,6 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
   if (deleted) return <Alert variant="warning"><AlertTitle>This run was deleted</AlertTitle></Alert>;
   if (!run) return res.error ? <ErrorNotice error={res.error} /> : <p className="text-sm text-muted-foreground">Loading…</p>;
 
-  const statuses = new Map(run.phases.flatMap((p) => p.steps.map((s) => [s.id, s.status] as const)));
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="grid gap-2">
@@ -46,7 +45,7 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
           {run.parent && <Button type="button" variant="outline" size="sm" onClick={() => go({ view: 'run', id: run.parent!.runId })}>Parent run <span className="font-mono">{run.parent.runId}</span></Button>}
         </div>
         <p className="text-sm text-muted-foreground">
-          {run.protocolName} · {target(run.project, run.worktree)} · {run.progress.stepsDone}/{run.progress.steps} steps
+          {run.protocolName} · {target(run.project, run.worktree)} · {stepCount(run.progress)}
         </p>
         <AssignConductor run={run} onChanged={res.reload} />
       </div>
@@ -54,20 +53,7 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
       <PhaseProgress phases={run.phases} />
       <div className="flex flex-col items-start gap-4 lg:flex-row">
         <div role="group" aria-label="Phases" className="flex w-full min-w-0 items-start gap-4 overflow-x-auto pb-2 lg:flex-1">
-          {run.phases.map((p) => (
-            <section key={p.id} aria-label={`Phase: ${p.title}`} data-phase-id={p.id} data-phase-status={p.status} className="flex w-72 shrink-0 flex-col gap-2 rounded-lg border bg-card p-3 text-card-foreground">
-              <h3 className="text-sm font-semibold">{p.title}</h3>
-              {p.steps.map((s) => (
-                <RunStepCard
-                  key={s.id}
-                  step={s}
-                  waitingOn={s.dependsOn.filter((d) => statuses.get(d) !== 'done')}
-                  selected={s.id === stepId}
-                  onSelect={() => go({ view: 'run', id, step: s.id })}
-                />
-              ))}
-            </section>
-          ))}
+          {run.phases.map((p, k) => <RunPhaseColumn key={p.id} run={run} k={k} selectedId={stepId} />)}
         </div>
         <aside aria-label="Step details" className="w-full min-w-0 shrink-0 rounded-lg lg:w-96 border bg-card p-4 text-card-foreground">
           {stepId ? <StepPanel key={stepId} run={run} stepId={stepId} onChanged={res.reload} /> : <p className="text-sm text-muted-foreground">Select a step to see its proof and actions.</p>}
