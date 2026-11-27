@@ -4,8 +4,9 @@ A code-conductor (cc) plugin that defines **what must be true for an effort to c
 
 - A **protocol** is a reusable definition of done: ordered **phases** of **steps**. Each step closes only with **proof**.
 - A **run** is one instance of a protocol. It snapshots the definition when it starts, so later edits never change it.
-- Gating: a phase's steps are locked until every step of the previous phase is done. A step may depend on steps in its own phase. It can be worked on early but cannot complete before those dependencies are done.
-- Six step types: **freeform**, **checklist**, **human** sign-off, **command** check, worker **quorum**, **sub-protocol**.
+- Gating: a phase's steps are locked while an earlier phase has a step that is not settled (done or skipped). A step may depend on steps in its own phase. It can be worked on early but cannot complete before those dependencies are settled (done or skipped).
+- Branching: a step or phase may carry a condition on an earlier decision; it is skipped (counts as done) when the decision picks another option.
+- Seven step types: **freeform**, **checklist**, **human** sign-off, **command** check, worker **quorum**, **sub-protocol**, **decision**.
 - Conductors and workers use the `code-protocol__*` MCP tools. Humans use the plugin page and the HTTP API behind it.
 
 The plugin is standalone; it needs no other cc plugin.

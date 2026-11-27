@@ -4,7 +4,7 @@ import { App } from '@/App';
 import { ProtocolEditor } from '@/components/editor/ProtocolEditor';
 import { RunDetail } from '@/components/runs/RunView';
 import { resetRoute } from '@/lib/route';
-import { brief, protocol, runView, summary } from '@/test/fixtures';
+import { brief, decisionRun, protocol, runView, summary } from '@/test/fixtures';
 import { render, settle, world } from '@/test/render';
 import { refusal, stubFetch } from '@/test/stubFetch';
 
@@ -88,6 +88,39 @@ describe.each(PAYLOADS)('payload %s', (payload) => {
     await settle();
     expect(pageText(within(await screen.findByRole('dialog')).getByLabelText('Conductor').parentElement!)).toContain(payload);
     assertNoMarkup(container);
+  });
+
+  it('is text in decisions: branch headers, cards, the decision form, the run branches and the decision panel', async () => {
+    const step = (id: string, extra: object) => ({ id, title: t(), dod: '', type: 'freeform', dependsOn: [], artifactsRequired: false, ...extra });
+    stubFetch({
+      'GET api/protocols': { protocols: [] },
+      'GET api/protocols/p-0123456789': { protocol: protocol(t, { phases: [
+        { id: 'build', title: t(), steps: [
+          step('choose', { type: 'decision', decision: { question: t(), decider: 'human', options: [{ id: 'a', label: t() }, { id: payload, label: t() }] } }),
+          step('sa', { when: { step: 'choose', options: [payload] } }),
+        ] },
+        { id: 'ship', title: t(), when: { step: 'choose', options: ['a', payload] }, steps: [step('late', {})] },
+      ] as never }) },
+    });
+    const editor = render(<ProtocolEditor id="p-0123456789" />);
+    await screen.findByRole('group', { name: `Branch: ${payload}` });
+    expect(pageText(editor.container)).toContain(payload);
+    await user.click(editor.container.querySelector<HTMLElement>('[data-step-id="choose"]')!);
+    expect(pageText(screen.getByRole('form', { name: /Step:/ }))).toContain(payload);
+    await user.click(editor.container.querySelector<HTMLElement>('[data-step-id="sa"]')!);
+    expect(pageText(screen.getByRole('form', { name: /Step:/ }))).toContain(payload);
+    assertNoMarkup(editor.container);
+
+    for (const [chosen, stepId] of [[null, 'choose'], ['a', 'beta-step'], ['a', 'choose']] as const) {
+      cleanup();
+      stubFetch({ [`GET api/runs/${RUN}`]: { run: decisionRun(chosen, t) }, 'GET api/conductors': { conductors: [] } });
+      const { container } = render(<RunDetail id={RUN} stepId={stepId} />);
+      await screen.findAllByRole('heading', { name: payload });
+      await settle();
+      expect(within(screen.getByRole('group', { name: `Branch: ${payload}` })).getAllByText(payload, { exact: false }).length).toBeGreaterThan(0);
+      expect(pageText(screen.getByRole('complementary', { name: 'Step details' })), stepId).toContain(payload);
+      assertNoMarkup(container);
+    }
   });
 
   it('is text in every panel of a run, in its trail, and in refusals and conductor labels', async () => {

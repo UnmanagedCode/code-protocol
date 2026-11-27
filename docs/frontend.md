@@ -21,8 +21,9 @@ frontend/
     hooks/            useRoute, useResource, useLiveEvents
     components/ui/    button, badge, input, textarea, label, native-select, alert, dialog (native <dialog>)
     components/       StatusLine, ErrorNotice, ConfirmDialog, Field
-    components/editor/  ProtocolList, ProtocolEditor, PhaseBoard, PhaseColumn, StepCard, DependencyArrows, StepForm, typeFields/
-    components/runs/    RunList, StartRunDialog, RunView (RunDetail), PhaseProgress, RunStepCard, StepPanel, SubmissionView, ArtifactList, CheckResultView, QuorumView, ChecklistItems, TrailList, SignoffForm, ReopenForm, AssignConductor
+    components/branch/  BranchView (BlockList: a phase's blocks, branches as column grids), layoutClasses (literal grid and width classes)
+    components/editor/  ProtocolList, ProtocolEditor, PhaseBoard, PhaseColumn, StepCard, DependencyArrows, StepForm, ConditionFields, typeFields/ (… DecisionFields)
+    components/runs/    RunList, StartRunDialog, RunView (RunDetail), RunPhaseColumn, PhaseProgress, RunStepCard, StepPanel, SubmissionView, ArtifactList, CheckResultView, QuorumView, ChecklistItems, TrailList, SignoffForm, ReopenForm, AssignConductor
     security/renderAsText.test.tsx
     test/             setup, fake EventSource and ResizeObserver, fetch stub, fixtures
 ```
@@ -36,14 +37,15 @@ frontend/
 | `types.ts` | TypeScript mirror of the views in protocol.md |
 | `route.ts` | query routes, `navigate`, `go`, the leave guard |
 | `sse.ts` | the shared `EventSource`, backoff, reconnect, connection state |
-| `draft.ts` | editor model and its pure operations, `toBody`, `fromProtocol` |
+| `draft.ts` | editor model and its pure operations (conditions and decision options included), `toBody`, `fromProtocol` |
+| `branchLayout.ts` | `layoutPhase`: where every step of a phase sits in branch columns (shared by the editor and the run view); `columnOrder` |
 | `slug.ts` | ids matching `SLUG_RE` |
-| `stepTypes.ts` | `STEP_TYPE_INFO`: label, whether `artifactsRequired` is allowed, the type's field, its blank |
+| `stepTypes.ts` | `STEP_TYPE_INFO`: label, whether `artifactsRequired` is allowed, the type's field, its blank; `DECIDER_LABELS` |
 | `validationErrors.ts` | places `DEFINITION_INVALID` errors on a phase, step or field |
 | `arrows.ts` | dependency-arrow geometry |
 | `artifactsInput.ts` | sign-off artifact rows → API input |
 | `statusStyle.ts` | status → badge variant |
-| `format.ts` | actor, time, byte and target text |
+| `format.ts` | actor, time, byte and target text; `stepCount` and `phaseCount` (`<done>/<total> …[ · <n> skipped]`) |
 
 ## Routes
 
@@ -69,11 +71,28 @@ Routes live in the query string and change with `history.replaceState` only (plu
 - `Draft = {name, description, phases}`. `baseline` is the server copy it came from, with its revision. `dirty` is `toBody(draft) ≠ toBody(baseline)`.
 - A reload replaces the draft only when clean, or when the editor just saved or was told to discard. Otherwise the view shows "This protocol changed elsewhere (now revision N)" and keeps the edits.
 - Save sends `revision` of the baseline. On `REVISION_CONFLICT` it shows the conflict and sends nothing more until "Overwrite with my version" (a PUT with `details.revision`) or "Reload" (confirmed discard).
-- `draft.ts` operations are pure. They keep the structure the validator checks cheaply: no dangling, self or cross-phase dependency, and the type's field matches the type. Everything else is the server's validator.
+- `draft.ts` operations are pure. They keep the structure the validator checks cheaply: no dangling, self or cross-phase dependency, the type's field matches the type, and no condition names a step that is not a decision or an option it lacks (`pruneConditions`, run by `removeStep`, `removePhase`, `setStepType` and `removeOption`; `renameStepId` and an option id rename rewrite the conditions). Everything else, a condition naming a later decision included, is the server's validator.
+- **Unit moves.** `moveStep` swaps a step's unit (the step, plus for a decision every later same-phase step transitively conditioned on it) with the previous or next unit of the same container (the decision its condition names, or the top level). A step never moves above its own decision; `canMoveStep` drives the arrows. In a phase without conditions this is a plain swap.
+- `addStepToBranch` adds a freeform step conditioned on one option, after the decision's last branch step (at the end of the phase for an earlier phase's decision). `decisionsBefore` lists the decisions a condition may name (both condition controls use it).
 - Reload adoption: a fetched copy replaces the draft only while the draft is clean. A save moves the baseline to the PUT response's copy and keeps any edit made while it was in flight (a `generation` counter bumped by every edit tells whether the draft changed). "Discard" is an explicit adoption of `useResource`'s `reload()` result, which resolves with the loaded data (undefined on failure).
-- Arrow geometry: `DependencyArrows` measures each `[data-step-id]` card against the column's list container (`relative`, right gutter `pr-8`) and calls `arrowPaths`. It recomputes in a layout effect and on a `ResizeObserver` of the container. Each curve runs from the dependency's right-edge midpoint to the dependent's, bowing into the gutter, with `BOW_STEP` more per overlapping span, compressed into `[GUTTER_BOW, MAX_BOW]` so a heavy fan-in stays inside the `pr-8` gutter.
+- Arrow geometry (`arrowPaths` in `lib/arrows.ts`, drawn by `DependencyArrows`). It recomputes in a layout effect and on a `ResizeObserver` of the column's list container (`relative`, right gutter `pr-8`). Each arrow runs from the dependency's right-edge midpoint to the dependent's.
+  - Obstacles: cards are measured through `[data-step-id]`; everything else an arrow must not cross is marked `data-arrow-obstacle` (branch column headers and footers, the conflict warning, the "Branches of" and "on <options>" lines, step move controls). An unmarked element inside the list is invisible to the router.
+  - Two cards with the same right edge and nothing in between get a curve bowing into the gutter, with `BOW_STEP` more bow per overlapping span, compressed into `[GUTTER_BOW, MAX_BOW]` so a heavy fan-in stays inside the `pr-8` gutter.
+  - Otherwise the arrow is routed orthogonally around every card and obstacle, its own two cards included, so it meets them only at their right-edge midpoints. The router generates a vertical beside both cards, Zs through channels between rows, and detours through the gutter, each in a lane of the gap it runs in (`LANES`: offsets inside the `gap-2` gap between cards, grid cells, rows and controls; gutter lanes `MIN_SEPARATION` apart), and draws the cheapest of the generated candidates.
+  - Sharing: a segment within `MIN_SEPARATION` of an overlapping parallel segment of an arrow with no card in common costs `SHARE_PENALTY`, so unrelated arrows stay apart when a lane is free. Arrows sharing a card are not penalized, so their stubs and drops at that common anchor may coincide (a trunk).
+  - Fallback: when no candidate is clear, or past `MAX_ROUTED` routed arrows in one phase, the plain curve is drawn instead, and it may cross cards.
+  - Cost: the candidates per arrow are bounded (`CHANNELS_PER_DROP`, `LEGS_PER_SIDE`), lookups over the boxes are computed once per call, and placed segments are indexed, so a phase stays fast at any size the validator allows (pinned in `lib/arrows.test.ts`).
 
 ## Layout rules
+
+- **Branch columns** (`branchLayout.ts`, rendered by `components/branch/BranchView.tsx`):
+  - A step's container is the decision its `when` names, if that decision comes earlier and has one of the named options; otherwise the step is full width (the server reports the bad condition on save).
+  - Every decision of the phase gets a branch block right after its card, in its own container and columns, even with no steps. A decision from an earlier phase gets a block (`foreign`, headed "Branches of <decision>") when a step here sits in it, nested under its own decision's block when that block is here.
+  - Columns are the decision's options in the first order (permutations by definition index, identity first) in which every multi-option cell's options are adjacent. With none, the branch is a list of full-width rows under a warning (`conflict`), each row noting its options.
+  - Rows are a skyline: each cell goes in the first row above every column it covers, so each column keeps definition order and a nested block sits right under its decision.
+  - Each row is its own grid with the same template (`GRID_COLS[n]`), each cell `COL_START`/`COL_SPAN`, so columns align from row to row.
+- **Literal classes.** The CSP allows no `style`, and Tailwind emits only classes it finds written out, so `components/branch/layoutClasses.ts` spells every grid, start, span and phase-width class; `MAX_COLUMNS` equals the backend's `DECISION_OPTIONS_MAX` (pinned by `tests/uiContract.test.mjs`).
+- **Phase width.** A layout has a width in units (a step 1; a branch its columns × its widest cell per column; a phase its widest block). `phaseWidth(units)` maps it to the column's width class (1 unit is `w-72`); past the largest class the columns shrink and text wraps. Only the board scrolls.
 
 - `body` sets `overflow-wrap: anywhere` and `.grid > *, .flex > *` get `min-width: 0` (`src/index.css`): a long unbroken user string wraps and cannot widen a track. List rows clamp long descriptions and titles (`line-clamp`).
 - Long-form textareas are capped (`max-h-64`, in `components/ui/textarea.tsx`).
@@ -118,7 +137,7 @@ Enforced by:
 | `npm run harness` | builds, then `harness/playwright/guard-check.mjs`, then `harness/playwright/golden-path.mjs` |
 
 - Seams: `test/stubFetch.ts` (route table → `Response`), `test/fakeEventSource.ts`, `test/fakeResizeObserver.ts`; `test/setup.ts` resets the stream, route and history and polyfills `<dialog>` open/close. No test uses a real network or a long sleep.
-- `tests/uiContract.test.mjs` imports `frontend/src/lib/*.ts` and checks them against `src/validate.js` (step types, `artifactsRequired` per type, slug pattern, a draft built with every type validates, stored form round-trips).
+- `tests/uiContract.test.mjs` imports `frontend/src/lib/*.ts` and `components/branch/layoutClasses.ts` and checks them against `src/validate.js` and `src/limits.js` (step types, deciders, `artifactsRequired` per type, slug pattern, a draft built with every type validates, drafts edited with the decision and condition operations validate, stored form round-trips, the class tables cover `DECISION_OPTIONS_MAX` columns).
 - `tests/dist.test.mjs` runs only when `frontend/dist/index.html` exists.
 
 ## Harness
@@ -142,4 +161,7 @@ It asserts:
 - no overflow: `main`, every panel, card, list row and heading have `scrollWidth ≤ clientWidth`, with 200-char unbroken names and titles, a 3000-char description, a 190-line definition of done, a long proof token and artifact label, and a 30-edge fan-in whose arrows stay inside the gutter;
 - narrow widths (500, 400 and 360 px): the panel stacks under the board, nothing overflows, and a phase chip's `done/total` count stays on one line beside a 120-char phase title;
 - contrast of badge, alert and status text is at least 4.5:1, and of locked-card borders at least 3:1, light and dark;
-- after every page, no response of status 400 or above, failed request, console error, page error or CSP violation. The tolerances are the `api/events` stream aborted by a navigation, and the step-4 409 for that one `PUT` (`expectFailure`, which fails if the 409 does not happen exactly once).
+- branches (`assertBranchLayout`, at 1440, 900 and 360 px): an editor-built decision with a step per option, one spanning both and a rejoin step, with cross-column dependencies (`both` and `rejoin` on `alpha`); the per-option cards share a row side by side, no arrow passes through a card or a `[data-arrow-obstacle]` element, nor into its own two cards except within 4 px of each one's right-edge midpoint where it starts and ends (`assertArrowsClear`, after waiting until every path's ends sit on their cards' current midpoints, sampling every path each 1 px; also on a decision whose second option is empty, with a 200-character option label whose "Add step to" button stays one line), the spanning card's cell is within 2 px of the first column's left and the second's right, the rejoin card is full width like the decision, nothing overflows and the page never scrolls horizontally; a later phase's step on one option shows under "Branches of <decision>";
+- a human-decided run: every column pending, nothing overflows at 320 px with the decision form open, then a choice in the page greys the other branch ("not applicable: …") and the phase on the other option, the conductor gets "A human decided", the phase completes with the skipped step, and skipped cards keep 4.5:1 text and 3:1 border contrast, light and dark; a done decision offers no reopen;
+- a worker-decided run: `submit_proof {option}` over MCP and the conductor's accept give the reverse, and a reopen of the decision answers 409 `DECISION_FINAL`;
+- after every page, no response of status 400 or above, failed request, console error, page error or CSP violation. The tolerances are the `api/events` stream aborted by a navigation, the step-4 409 for that one `PUT`, and the `DECISION_FINAL` 409 of the worker-decided run (`expectFailure`, which fails if the 409 does not happen exactly once).

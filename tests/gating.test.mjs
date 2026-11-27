@@ -66,5 +66,5 @@ test('phase done = all its steps done; run done = all phases done, with complete
   assert.deepEqual(v.phases.map((p) => p.status), ['complete', 'complete']);
   assert.equal(v.status, 'done');
   assert.equal(typeof v.completedAt, 'string');
-  assert.deepEqual(v.progress, { steps: 3, stepsDone: 3, phases: 2, phasesComplete: 2 });
+  assert.deepEqual(v.progress, { steps: 3, stepsDone: 3, stepsSkipped: 0, phases: 2, phasesComplete: 2, phasesSkipped: 0 });
 });

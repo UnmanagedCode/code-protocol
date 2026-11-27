@@ -8,11 +8,17 @@ import { Field } from '@/components/Field';
 import { send } from '@/lib/api';
 import { blankRow, toArtifactInput, type ArtifactRow } from '@/lib/artifactsInput';
 import { endpoints } from '@/lib/endpoints';
+import type { DecisionOption } from '@/lib/types';
 
-/** A human step's sign-off: proof (required) and optional file or content artifacts. */
-export function SignoffForm({ runId, stepId, artifactsRequired, onChanged }: { runId: string; stepId: string; artifactsRequired: boolean; onChanged: () => Promise<unknown> }) {
+/**
+ * A human step's sign-off: proof (required) and optional file or content artifacts. With `options` it records a
+ * human-decided decision instead: a required choice, and the proof is the "why".
+ */
+export function SignoffForm({ runId, stepId, artifactsRequired, options, onChanged }: { runId: string; stepId: string; artifactsRequired: boolean; options?: DecisionOption[]; onChanged: () => Promise<unknown> }) {
   const uid = useId();
   const [proof, setProof] = useState('');
+  const [option, setOption] = useState('');
+  const title = options ? 'Record decision' : 'Sign off';
   const [rows, setRows] = useState<ArtifactRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -22,8 +28,9 @@ export function SignoffForm({ runId, stepId, artifactsRequired, onChanged }: { r
     setBusy(true);
     setError(null);
     try {
-      await send('POST', endpoints.runStep(runId, stepId, 'signoff'), { proof, ...(rows.length > 0 ? { artifacts: toArtifactInput(rows) } : {}) });
+      await send('POST', endpoints.runStep(runId, stepId, 'signoff'), { proof, ...(options ? { option } : {}), ...(rows.length > 0 ? { artifacts: toArtifactInput(rows) } : {}) });
       setProof('');
+      setOption('');
       setRows([]);
       await onChanged();
     } catch (e) {
@@ -34,9 +41,21 @@ export function SignoffForm({ runId, stepId, artifactsRequired, onChanged }: { r
   }
 
   return (
-    <form className="grid gap-3 rounded-md border p-3" aria-label="Sign off" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      <h4 className="text-sm font-semibold">Sign off</h4>
-      <Field label="Proof" htmlFor={`${uid}-proof`}>
+    <form className="grid gap-3 rounded-md border p-3" aria-label={title} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <h4 className="text-sm font-semibold">{title}</h4>
+      {options && (
+        <fieldset className="grid gap-1.5">
+          <legend className="mb-1 text-sm font-medium">Choice</legend>
+          {options.map((o) => (
+            <label key={o.id} className="flex items-center gap-2 text-sm">
+              <input type="radio" required name={`${uid}-option`} className="size-4 accent-primary" value={o.id} checked={option === o.id} onChange={() => setOption(o.id)} />
+              <span className="break-words">{o.label}</span>
+              <span className="font-mono text-xs text-muted-foreground">{o.id}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <Field label={options ? 'Why' : 'Proof'} htmlFor={`${uid}-proof`}>
         <Textarea id={`${uid}-proof`} required value={proof} onChange={(e) => setProof(e.target.value)} />
       </Field>
       <fieldset className="grid gap-2">
@@ -61,13 +80,13 @@ export function SignoffForm({ runId, stepId, artifactsRequired, onChanged }: { r
             <Button type="button" variant="ghost" size="sm" aria-label={`Remove artifact ${i + 1}`} onClick={() => setRows(rows.filter((_, k) => k !== i))}><Trash2Icon />Remove</Button>
           </div>
         ))}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" size="sm" onClick={() => setRows([...rows, blankRow('file')])}><PlusIcon />File artifact</Button>
           <Button type="button" variant="outline" size="sm" onClick={() => setRows([...rows, blankRow('content')])}><PlusIcon />Content artifact</Button>
         </div>
       </fieldset>
       {error !== null && <ErrorNotice error={error} />}
-      <Button type="submit" disabled={busy || proof.trim() === ''}>Sign off</Button>
+      <Button type="submit" disabled={busy || proof.trim() === '' || (options !== undefined && option === '')}>{title}</Button>
     </form>
   );
 }

@@ -1,6 +1,6 @@
-import type { StepDef, StepType } from './types.ts';
+import type { Decider, StepDef, StepType } from './types.ts';
 
-export type TypeField = 'items' | 'command' | 'quorum' | 'protocolId' | null;
+export type TypeField = 'items' | 'command' | 'quorum' | 'protocolId' | 'decision' | null;
 
 export interface StepTypeInfo {
   label: string;
@@ -19,6 +19,15 @@ export const STEP_TYPE_INFO: Record<StepType, StepTypeInfo> = {
   command: { label: 'Command check', allowsArtifactsRequired: false, field: 'command', blank: () => ({ command: { shell: '', project: null, worktree: null, timeoutMs: null } }) },
   quorum: { label: 'Quorum', allowsArtifactsRequired: true, field: 'quorum', blank: () => ({ quorum: { required: 1, of: 1 } }) },
   subprotocol: { label: 'Sub-protocol', allowsArtifactsRequired: false, field: 'protocolId', blank: () => ({ protocolId: '' }) },
+  decision: {
+    label: 'Decision',
+    allowsArtifactsRequired: true,
+    field: 'decision',
+    blank: () => ({ decision: { question: '', decider: 'human', options: [{ id: 'option-a', label: 'Option A' }, { id: 'option-b', label: 'Option B' }] } }),
+  },
 };
+
+/** Who records a decision, as the editor offers it (the backend's `DECIDERS`). */
+export const DECIDER_LABELS: Record<Decider, string> = { human: 'Human, in this page', worker: 'Worker, over MCP' };
 
 export const STEP_TYPES = Object.keys(STEP_TYPE_INFO) as StepType[];

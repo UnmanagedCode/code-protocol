@@ -12,7 +12,7 @@ let user: ReturnType<typeof world>['user'];
 beforeEach(() => { ({ user } = world()); });
 
 const routes = () => ({
-  'GET api/runs': { runs: [brief(), brief(undefined, { id: 'r-bbbbbbbbbb', title: 'Child', parent: { runId: 'r-0123456789', stepId: 'child' }, conductorSessionId: null, project: null, progress: { steps: 3, stepsDone: 3, phases: 1, phasesComplete: 1 }, status: 'done' })] },
+  'GET api/runs': { runs: [brief(), brief(undefined, { id: 'r-bbbbbbbbbb', title: 'Child', parent: { runId: 'r-0123456789', stepId: 'child' }, conductorSessionId: null, project: null, progress: { steps: 3, stepsDone: 3, phases: 1, phasesComplete: 1, stepsSkipped: 0, phasesSkipped: 0 }, status: 'done' })] },
   'GET api/protocols': { protocols: [summary()] },
   'GET api/conductors': { conductors },
 });
@@ -88,5 +88,15 @@ describe('RunList', () => {
     act(() => FakeEventSource.last!.emit({ type: 'protocol', id: 'p-1' }));
     await settle();
     expect(s.to('GET api/runs')).toHaveLength(2);
+  });
+});
+
+// Invariant: the phase half of a run's progress line counts skipped phases the way the step half counts skipped steps.
+describe('RunList skipped counts', () => {
+  it('a run whose second phase was skipped reads 1/2 phases · 1 skipped', async () => {
+    stubFetch({ ...routes(), 'GET api/runs': { runs: [brief(undefined, { status: 'done', progress: { steps: 4, stepsDone: 2, stepsSkipped: 2, phases: 2, phasesComplete: 1, phasesSkipped: 1 } })] } });
+    render(<RunList status="all" />);
+    const row = await screen.findByRole('button', { name: /Release 1\.0/ });
+    expect(row.textContent).toContain('2/4 steps · 2 skipped · 1/2 phases · 1 skipped');
   });
 });

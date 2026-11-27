@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SLUG_RE } from '../src/ids.js';
-import { STEP_TYPES, validateProtocol } from '../src/validate.js';
+import { DECISION_OPTIONS_MAX } from '../src/limits.js';
+import { DECIDERS, STEP_TYPES, validateProtocol } from '../src/validate.js';
 import {
-  addItem, addPhase, addStep, fromProtocol, moveStepToPhase, newDraft, removeStep, renameStepId, setItem, setStep, setStepType, toBody, toggleDependency,
+  addItem, addOption, addPhase, addStep, addStepToBranch, fromProtocol, moveStep, moveStepToPhase, newDraft, removeOption, removeStep, renameStepId,
+  setItem, setOption, setPhaseCondition, setStep, setStepType, toBody, toggleDependency, toggleStepConditionOption,
 } from '../frontend/src/lib/draft.ts';
 import { slugify } from '../frontend/src/lib/slug.ts';
-import { STEP_TYPE_INFO } from '../frontend/src/lib/stepTypes.ts';
+import { DECIDER_LABELS, STEP_TYPE_INFO } from '../frontend/src/lib/stepTypes.ts';
+import { COL_SPAN, COL_START, GRID_COLS, MAX_COLUMNS } from '../frontend/src/components/branch/layoutClasses.ts';
 
 // The UI's own copies of backend facts (step types, which types take artifactsRequired, the id
 // pattern) must agree with the backend's single sources, and anything the draft operations
@@ -24,6 +27,7 @@ function oneStep(type, artifactsRequired) {
   const s = d.phases[0].steps[0];
   if (type === 'command') d = setStep(d, 0, 0, { command: { ...s.command, shell: 'true' } });
   if (type === 'subprotocol') d = setStep(d, 0, 0, { protocolId: OTHER });
+  if (type === 'decision') d = setStep(d, 0, 0, { decision: { ...s.decision, question: 'Which way?' } });
   return d;
 }
 
@@ -94,4 +98,41 @@ test('after moveStepToPhase the body still validates', () => {
   d = addPhase(d);
   d = moveStepToPhase(d, 0, 1, 1);
   assert.doesNotThrow(() => validate(toBody(d)));
+});
+
+test('the UI offers exactly the backend’s deciders', () => {
+  assert.deepEqual(Object.keys(DECIDER_LABELS).sort(), [...DECIDERS].sort());
+});
+
+test('the branch grid class tables cover 1..DECISION_OPTIONS_MAX columns', () => {
+  assert.equal(MAX_COLUMNS, DECISION_OPTIONS_MAX);
+  for (const table of [GRID_COLS, COL_START, COL_SPAN]) {
+    for (let n = 1; n <= DECISION_OPTIONS_MAX; n++) assert.match(table[n], new RegExp(`-${n}$`));
+  }
+});
+
+test('drafts built and edited with the decision and condition operations validate after toBody', () => {
+  let d = { ...newDraft(), name: 'Branches' };
+  d = addStep(d, 0);
+  d = setStepType(d, 0, 1, 'decision');
+  d = setStep(d, 0, 1, { decision: { ...d.phases[0].steps[1].decision, question: 'Which way?' } });
+  const dec = d.phases[0].steps[1].id;
+  d = addStepToBranch(d, 0, dec, 'option-a');
+  d = addStepToBranch(d, 0, dec, 'option-b');
+  d = addOption(d, 0, 1);
+  d = addStepToBranch(d, 0, dec, 'option-3');
+  d = toggleStepConditionOption(d, 0, 4, 'option-a');
+  d = setOption(d, 0, 1, 0, { id: 'yes', label: 'Yes' });
+  d = moveStep(d, 0, 1, -1);
+  d = renameStepId(d, 0, 0, 'choice');
+  d = addPhase(d);
+  d = setPhaseCondition(d, 1, { step: 'choice', options: ['yes', 'option-b'] });
+  d = addStepToBranch(d, 1, 'choice', 'option-3');
+  const ok = (draft, what) => assert.doesNotThrow(() => validate(toBody(draft)), what);
+  ok(d, 'built');
+  const v = validate(toBody(d));
+  assert.deepEqual(v.phases[1].when, { step: 'choice', options: ['yes', 'option-b'] });
+  ok(removeOption(d, 0, 0, 0), 'an option removed');
+  ok(removeStep(d, 0, 0), 'the decision removed');
+  ok(setStepType(d, 0, 0, 'freeform'), 'the decision retyped');
 });

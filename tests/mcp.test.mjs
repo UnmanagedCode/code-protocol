@@ -171,3 +171,43 @@ test('text mutation lines carry the documented check and child-run suffixes', as
   const childRunId = h.engine.getRun(run.id).steps.s.childRunId;
   assert.equal(started.text, `step s: in-progress · child run ${childRunId} · run active (0/2 steps)`);
 });
+
+test('decision protocols: json replies validate against the outputSchemas through pending, skipped and chosen; text shows them', async () => {
+  const { h, call } = await setup();
+  const decision = (id, decider, extra = {}) => step(id, 'decision', { decision: { question: `Which way for ${id}?`, decider, options: [{ id: 'a', label: 'Option A' }, { id: 'b', label: 'Option B' }] }, ...extra });
+  const p = await h.engine.createProtocol(protocolBody([
+    phase('one', [decision('d', 'worker'), step('sa', 'freeform', { when: { step: 'd', options: ['a'] } }), step('sb', 'freeform', { when: { step: 'd', options: ['b'] } })]),
+    { ...phase('two', [decision('h', 'human'), step('ha', 'freeform', { when: { step: 'h', options: ['a'] } })]), when: { step: 'd', options: ['a'] } },
+    { ...phase('three', [step('late')]), when: { step: 'd', options: ['b'] } },
+  ]));
+  const described = await call('describe_protocol', { protocolId: p.id });
+  assert.deepEqual(described.structured.protocol.phases[1].when, { step: 'd', options: ['a'] });
+  const descText = await call('describe_protocol', { protocolId: p.id }, CONDUCTOR, 'text');
+  assert.match(descText.text, /## 2\. Phase two \[two\] when d ∈ \{a\}/);
+  assert.match(descText.text, /- sa — Step sa \(freeform\) — when d ∈ \{a\}/);
+  assert.match(descText.text, /- d — Step d \(decision\) — decides \(worker\): Which way for d\? — a: Option A \| b: Option B/);
+  const { structured: { run } } = await call('start_run', { protocolId: p.id, project: 'demo' });
+  const pending = await call('get_run', { runId: run.id });
+  assert.equal(pending.structured.run.phases[0].steps[1].status, 'pending');
+  const pendingText = await call('get_run', { runId: run.id }, CONDUCTOR, 'text');
+  assert.match(pendingText.text, /\[pending\] sa — Step sa \(freeform\)\n {2}waiting on decision d/);
+  assert.match(pendingText.text, /decision \(worker\): options a=Option A, b=Option B; chosen: none/);
+  assert.equal((await call('submit_proof', { runId: run.id, stepId: 'd', proof: 'p' }, WORKER_A)).code, 'INVALID_ARGUMENT');
+  await call('submit_proof', { runId: run.id, stepId: 'd', option: 'a', proof: 'A is simpler' }, WORKER_A);
+  assert.match((await call('get_run', { runId: run.id }, CONDUCTOR, 'text')).text, /proposed: a/);
+  const accepted = await call('review_proof', { runId: run.id, stepId: 'd', verdict: 'accept' }, CONDUCTOR, 'text');
+  assert.match(accepted.text, /^step d: done · chose a · run active \(1\/6 steps · 2 skipped\)$/);
+  const chosen = await call('get_run', { runId: run.id });
+  assert.equal(chosen.structured.run.phases[0].steps[0].decision.chosen, 'a');
+  assert.equal(chosen.structured.run.phases[2].status, 'skipped');
+  assert.equal((await call('submit_proof', { runId: run.id, stepId: 'h', option: 'a', proof: 'p' }, WORKER_A)).code, 'HUMAN_ONLY');
+  const text = (await call('get_run', { runId: run.id }, CONDUCTOR, 'text')).text;
+  assert.match(text, /\[skipped\] sb — Step sb \(freeform\)\n {2}not applicable: Step d chose Option A/);
+  assert.match(text, /## Phase three \[skipped\]/);
+  assert.match(text, /· 1\/6 steps · 2 skipped\n/);
+  const detail = await call('get_run', { runId: run.id, stepId: 'd' }, CONDUCTOR, 'text');
+  assert.match(detail.text, /option: a/);
+  for (const s of ['d', 'sa', 'sb', 'h', 'ha', 'late']) await call('get_run', { runId: run.id, stepId: s });
+  await call('list_runs', {});
+  assert.match((await call('list_runs', {}, CONDUCTOR, 'text')).text, /1\/6 steps · 2 skipped/);
+});

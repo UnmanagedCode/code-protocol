@@ -1,4 +1,4 @@
-import type { Actor, CheckResult, Protocol, ProtocolSummary, RunBrief, RunView, StepView, Submission, TrailEntry } from '@/lib/types';
+import type { Actor, CheckResult, ConditionView, Decider, Protocol, ProtocolSummary, RunBrief, RunView, StepView, Submission, TrailEntry } from '@/lib/types';
 
 /** Maps a user-authored string; tests use it to set every user string to a payload. */
 export type Text = (s: string) => string;
@@ -40,7 +40,7 @@ export const summary = (t: Text = same, over: Partial<ProtocolSummary> = {}): Pr
 export const brief = (t: Text = same, over: Partial<RunBrief> = {}): RunBrief => ({
   id: 'r-0123456789', title: t('Release 1.0'), protocolId: 'p-0123456789', protocolName: t('Release'), status: 'active',
   conductorSessionId: 'c0nd0001', project: t('demo'), worktree: null, parent: null,
-  progress: { steps: 8, stepsDone: 2, phases: 2, phasesComplete: 1 }, createdAt: AT, completedAt: null, ...over,
+  progress: { steps: 8, stepsDone: 2, phases: 2, phasesComplete: 1, stepsSkipped: 0, phasesSkipped: 0 }, createdAt: AT, completedAt: null, ...over,
 });
 
 export function submission(t: Text = same, over: Partial<Submission> = {}): Submission {
@@ -61,7 +61,7 @@ export const check = (t: Text = same, over: Partial<CheckResult> = {}): CheckRes
 });
 
 const base = (id: string, title: string, type: StepView['type'], over: Partial<StepView> = {}): StepView => ({
-  id, title, type, dod: '', status: 'open', locked: false, dependsOn: [], depsDone: true, artifactsRequired: false,
+  id, title, type, dod: '', status: 'open', locked: false, dependsOn: [], depsDone: true, artifactsRequired: false, when: null, condition: null,
   submission: null, signoff: null, lastCleared: null, ...over,
 });
 
@@ -81,7 +81,7 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
   const run: RunView = {
     ...brief(t),
     phases: [
-      { id: 'build', title: t('Build'), status: 'active', steps: [
+      { id: 'build', title: t('Build'), status: 'active', when: null, condition: null, steps: [
         base('design', t('Design'), 'freeform', {
           status: 'done', dod: t('Design is done'), signoff: doneSubmission,
           lastCleared: { event: 'reopened', at: AT, by: HUMAN, submission: submission(t, { proof: t('Older proof') }) },
@@ -95,7 +95,7 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
           trail: [], trailDropped: 0,
         }),
       ] },
-      { id: 'ship', title: t('Ship'), status: 'locked', steps: [
+      { id: 'ship', title: t('Ship'), status: 'locked', when: null, condition: null, steps: [
         base('approve', t('Approve'), 'human', { status: 'locked', locked: true, artifactsRequired: true, trail: [], trailDropped: 0 }),
         base('review', t('Review'), 'checklist', {
           status: 'in-progress', locked: true,
@@ -122,12 +122,47 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
 /** A run with no evidence: every step untouched. */
 export function bareRun(over: Partial<RunView> = {}): RunView {
   return {
-    ...brief(same, { progress: { steps: 2, stepsDone: 0, phases: 1, phasesComplete: 0 } }),
-    phases: [{ id: 'only', title: 'Only', status: 'active', steps: [
+    ...brief(same, { progress: { steps: 2, stepsDone: 0, phases: 1, phasesComplete: 0, stepsSkipped: 0, phasesSkipped: 0 } }),
+    phases: [{ id: 'only', title: 'Only', status: 'active', when: null, condition: null, steps: [
       base('human-step', 'Human step', 'human', { trail: [], trailDropped: 0 }),
       base('free', 'Free', 'freeform', { trail: [], trailDropped: 0 }),
     ] }],
     ...over,
+  };
+}
+
+/**
+ * A run that branches on decision `choose` (Alpha = a, Beta = b): Build holds the decision, `alpha-step` on a,
+ * `beta-step` on b and an unconditioned `after`; phase Late applies on b only. `chosen` null: not decided yet.
+ */
+export function decisionRun(chosen: 'a' | 'b' | null, t: Text = same, decider: Decider = 'human'): RunView {
+  const options = [{ id: 'a', label: t('Alpha') }, { id: 'b', label: t('Beta') }];
+  const label = (o: string | null) => options.find((x) => x.id === o)?.label ?? null;
+  const cond = (on: string): ConditionView => ({
+    state: chosen === null ? 'pending' : chosen === on ? 'active' : 'skipped',
+    decisionId: 'choose', decisionTitle: t('Choose'), option: chosen, optionLabel: label(chosen),
+  });
+  const branchStatus = (on: string): StepView['status'] => (chosen === null ? 'pending' : chosen === on ? 'open' : 'skipped');
+  const doneDecision = chosen === null ? {} : {
+    signoff: submission(t, { proof: t('Alpha is cheaper'), option: chosen, artifacts: [], submittedBy: HUMAN, acceptedBy: HUMAN, acceptedAt: AT }),
+  };
+  return {
+    ...brief(t, { progress: { steps: 4 + 1, stepsDone: chosen ? 1 : 0, stepsSkipped: chosen === 'a' ? 2 : chosen === 'b' ? 1 : 0, phases: 2, phasesComplete: 0, phasesSkipped: chosen === 'a' ? 1 : 0 } }),
+    phases: [
+      { id: 'build', title: t('Build'), status: 'active', when: null, condition: null, steps: [
+        base('choose', t('Choose'), 'decision', {
+          status: chosen ? 'done' : 'open', ...doneDecision,
+          decision: { question: t('Which way?'), decider, options, chosen },
+          trail: [], trailDropped: 0,
+        }),
+        base('alpha-step', t('Alpha step'), 'freeform', { status: branchStatus('a'), when: { step: 'choose', options: ['a'] }, condition: cond('a'), trail: [], trailDropped: 0 }),
+        base('beta-step', t('Beta step'), 'freeform', { status: branchStatus('b'), when: { step: 'choose', options: ['b'] }, condition: cond('b'), trail: [], trailDropped: 0 }),
+        base('after', t('After'), 'freeform', { trail: [], trailDropped: 0 }),
+      ] },
+      { id: 'late', title: t('Late'), status: chosen === 'a' ? 'skipped' : 'locked', when: { step: 'choose', options: ['b'] }, condition: cond('b'), steps: [
+        base('late-step', t('Late step'), 'freeform', { status: chosen === 'a' ? 'skipped' : chosen === null ? 'pending' : 'locked', locked: true, condition: cond('b'), trail: [], trailDropped: 0 }),
+      ] },
+    ],
   };
 }
 

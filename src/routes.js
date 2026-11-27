@@ -65,7 +65,7 @@ export function buildRoutes({ engine, cc, log = console, sseMaxClients = SSE_MAX
     const out = await fn(req.params.id, req.params.stepId, req.body ?? {});
     res.status(status).json(V.stepResult(engine, out));
   });
-  r.post('/runs/:id/steps/:stepId/signoff', stepRoute((id, stepId, b) => engine.humanSignoff(id, stepId, { proof: b.proof, artifacts: b.artifacts }, HUMAN)));
+  r.post('/runs/:id/steps/:stepId/signoff', stepRoute((id, stepId, b) => engine.humanSignoff(id, stepId, { proof: b.proof, option: b.option, artifacts: b.artifacts }, HUMAN)));
   r.post('/runs/:id/steps/:stepId/reopen', stepRoute((id, stepId, b) => engine.reopen(id, stepId, { reason: b.reason, itemId: b.itemId }, HUMAN)));
   r.post('/runs/:id/steps/:stepId/check', stepRoute((id, stepId) => engine.runCheck(id, stepId, HUMAN, { wait: 0 }), 202));
 

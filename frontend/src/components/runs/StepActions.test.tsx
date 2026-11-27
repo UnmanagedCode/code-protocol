@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { RunDetail } from './RunView';
-import { conductors, runView } from '@/test/fixtures';
+import { conductors, decisionRun, runView } from '@/test/fixtures';
 import { render, settle, world } from '@/test/render';
 import { json, refusal, stubFetch } from '@/test/stubFetch';
 
@@ -167,5 +167,51 @@ describe('switching steps', () => {
 
     rerender(<RunDetail id={ID} stepId="tests" />);
     expect(panel().queryByText('lint is busy (CHECK_RUNNING)')).toBeNull();
+  });
+});
+
+// Invariant: a human records a human-decided decision with a choice and a reason; a done decision offers no reopen;
+// a skipped or pending step offers no action at all.
+describe('decisions', () => {
+  it('the human decision form needs a choice and a reason, then POSTs {proof, option}', async () => {
+    const s = await open('choose', decisionRun(null), { [step('choose', 'signoff')]: { run: {}, step: {} } });
+    const submit = panel().getByRole('button', { name: 'Record decision' }) as HTMLButtonElement;
+    await user.type(panel().getByLabelText('Why'), 'Beta is safer');
+    expect(submit.disabled).toBe(true);
+    await user.click(panel().getByRole('radio', { name: /Beta/ }));
+    await user.click(submit);
+    await settle();
+    expect(s.to(step('choose', 'signoff'))[0]!.body).toEqual({ proof: 'Beta is safer', option: 'b' });
+  });
+
+  it('a worker-decided decision has no form in the page', async () => {
+    await open('choose', decisionRun(null, undefined, 'worker'));
+    expect(panel().getByText(/decided by a worker/)).toBeTruthy();
+    expect(panel().queryByRole('button', { name: 'Record decision' })).toBeNull();
+  });
+
+  it('a done decision shows its choice, says it is final and offers no reopen', async () => {
+    await open('choose', decisionRun('a'));
+    expect(panel().getByText('Decisions are final.')).toBeTruthy();
+    expect(panel().getByText('chosen').closest('li')!.getAttribute('data-option-id')).toBe('a');
+    expect(panel().getByText(/Choice:/).textContent).toContain('Alpha');
+    expect(panel().queryByRole('button', { name: /Reopen/ })).toBeNull();
+    expect(panel().queryByRole('button', { name: 'Record decision' })).toBeNull();
+  });
+
+  it('a skipped human step and a pending command step offer no sign-off, check or reopen', async () => {
+    const skipped = decisionRun('a');
+    skipped.phases[0]!.steps[2]!.type = 'human';
+    await open('beta-step', skipped);
+    expect(panel().getByRole('status').textContent).toContain('not applicable: Choose chose Alpha');
+    expect(panel().queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('a pending command step offers no run check', async () => {
+    const pending = decisionRun(null);
+    pending.phases[0]!.steps[1]!.type = 'command';
+    await open('alpha-step', pending);
+    expect(panel().getByRole('status').textContent).toContain('waiting on decision: Choose');
+    expect(panel().queryByRole('button', { name: 'Run check' })).toBeNull();
   });
 });

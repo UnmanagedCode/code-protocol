@@ -19,6 +19,7 @@ export function submissionSummary(sub) {
   return {
     proofPreview: clip(sub.proof, TRAIL_PREVIEW_CHARS),
     proofChars: sub.proof.length,
+    ...(sub.option !== undefined ? { option: sub.option } : {}),
     artifactCount: sub.artifacts.length,
     artifacts: sub.artifacts.slice(0, TRAIL_SUMMARY_ARTIFACTS).map((a) => (a.kind === 'file'
       ? { kind: 'file', project: a.project, worktree: a.worktree, path: clip(a.path, TRAIL_PREVIEW_CHARS), lines: a.lines, snapshotChars: a.snapshot?.text.length ?? 0 }

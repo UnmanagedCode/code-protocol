@@ -2,7 +2,7 @@ import { act, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { RunDetail } from './RunView';
 import { FakeEventSource } from '@/test/fakeEventSource';
-import { conductors, runView } from '@/test/fixtures';
+import { conductors, decisionRun, runView } from '@/test/fixtures';
 import { render, settle, world } from '@/test/render';
 import { stubFetch } from '@/test/stubFetch';
 
@@ -171,5 +171,60 @@ describe('RunDetail', () => {
     await open(undefined, run);
     await user.click(screen.getByRole('button', { name: /Parent run/ }));
     expect(location.search).toBe('?view=run&id=r-parent0000');
+  });
+});
+
+// Invariant: a decision's branches are columns; once it is decided the other branch (and a phase on it) reads skipped
+// with the reason, and before it is decided every branch reads pending.
+describe('RunDetail branches', () => {
+  const card = (id: string) => document.querySelector<HTMLElement>(`[data-step-id="${id}"]`)!;
+  const columnStates = () => {
+    const group = screen.getByRole('group', { name: 'Branch: Choose' });
+    return ['a', 'b'].map((o) => group.querySelector(`[data-option-id="${o}"]`)!.getAttribute('data-column-state'));
+  };
+
+  it('a decided run greys the other branch with the reason, marks the chosen column, and skips the phase on the other option', async () => {
+    await open(undefined, decisionRun('a'));
+    const group = screen.getByRole('group', { name: 'Branch: Choose' });
+    expect(within(group).getByRole('button', { name: /Alpha step/ })).toBeTruthy();
+    expect(within(group).getByRole('button', { name: /Beta step/ })).toBeTruthy();
+    expect(card('beta-step').getAttribute('data-status')).toBe('skipped');
+    expect(card('beta-step').textContent).toContain('not applicable: Choose chose Alpha');
+    expect(card('alpha-step').getAttribute('data-status')).toBe('open');
+    expect(columnStates()).toEqual(['chosen', 'skipped']);
+    const late = screen.getByRole('region', { name: 'Phase: Late' });
+    expect(late.getAttribute('data-phase-status')).toBe('skipped');
+    expect(late.textContent).toContain('not applicable: Choose chose Alpha');
+    expect(screen.getByText(/1\/5 steps · 2 skipped/)).toBeTruthy();
+    const chips = within(screen.getByRole('list', { name: 'Phase progress' }));
+    expect(chips.getByText('Build').closest('li')!.textContent).toContain('2/4');
+    expect(chips.getByText('Late').closest('li')!.getAttribute('data-phase-status')).toBe('skipped');
+  });
+
+  it('before the decision every column is pending and the branch steps wait on it', async () => {
+    await open(undefined, decisionRun(null));
+    expect(columnStates()).toEqual(['pending', 'pending']);
+    expect(card('alpha-step').getAttribute('data-status')).toBe('pending');
+    expect(card('alpha-step').textContent).toContain('waiting on decision: Choose');
+    expect(screen.getByRole('region', { name: 'Phase: Late' }).getAttribute('data-phase-status')).toBe('locked');
+  });
+});
+
+// Invariant: a run whose branch has no fitting column order still shows, per option, whether it was chosen or skipped,
+// as a plain list without the editor's warning.
+describe('RunDetail conflicting branch', () => {
+  it('lists the cells and marks each option chosen or skipped, with no warning', async () => {
+    const run = decisionRun('a');
+    const [choose, alpha, beta, after] = run.phases[0]!.steps;
+    choose!.decision!.options.push({ id: 'c', label: 'Gamma' });
+    alpha!.when = { step: 'choose', options: ['a', 'b'] };
+    beta!.when = { step: 'choose', options: ['b', 'c'] };
+    after!.when = { step: 'choose', options: ['c', 'a'] };
+    await open(undefined, run);
+    const group = screen.getByRole('group', { name: 'Branch: Choose' });
+    expect(within(group).queryByRole('status')).toBeNull();
+    expect(['a', 'b', 'c'].map((o) => group.querySelector(`[data-option-id="${o}"]`)!.getAttribute('data-column-state'))).toEqual(['chosen', 'skipped', 'skipped']);
+    for (const id of ['alpha-step', 'beta-step', 'after']) expect(group.querySelector(`[data-step-id="${id}"]`)).toBeTruthy();
+    expect(group.textContent).toContain('on Beta, Gamma');
   });
 });

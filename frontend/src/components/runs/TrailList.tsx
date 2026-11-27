@@ -5,6 +5,7 @@ import type { CheckResult, SubmissionSummary, TrailEntry } from '@/lib/types';
 function Summary({ label, s }: { label: string; s: SubmissionSummary }) {
   return (
     <div className="grid gap-0.5 text-xs">
+      {s.option !== undefined && <p>option: <span className="font-mono">{s.option}</span></p>}
       <p>{label}: <span className="break-words whitespace-pre-wrap">{s.proofPreview}</span> <span className="text-muted-foreground">({s.proofChars} chars)</span></p>
       {s.artifacts.map((a, i) => (
         <p key={i} className="font-mono break-all text-muted-foreground">

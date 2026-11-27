@@ -118,8 +118,31 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     if (!Object.hasOwn(c.st.items, itemId)) refuse('ITEM_UNKNOWN', `step '${c.def.id}' has no item '${itemId}'`);
     return c.st.items[itemId];
   }
+  const humanDecision = (def) => def.type === 'decision' && def.decision.decider === 'human';
   const requireNotHuman = (c, actor) => {
-    if (c.def.type === 'human' && actor.kind !== 'human') refuse('HUMAN_ONLY', `step '${c.def.id}' is signed off by a human in the Code Protocol page`);
+    if (actor.kind === 'human') return;
+    if (c.def.type === 'human') refuse('HUMAN_ONLY', `step '${c.def.id}' is signed off by a human in the Code Protocol page`);
+    if (humanDecision(c.def)) refuse('HUMAN_ONLY', `decision '${c.def.id}' is decided by a human in the Code Protocol page`);
+  };
+  // The option a decision submission names: required on a decision step, refused on any other.
+  const requireOption = (c, option) => {
+    if (c.def.type !== 'decision') {
+      if (option !== undefined) refuse('WRONG_STEP_TYPE', `option applies to decision steps; '${c.def.id}' is a ${c.def.type} step`);
+      return;
+    }
+    if (option === undefined) refuse('INVALID_ARGUMENT', 'option is required for a decision step');
+    if (!c.def.decision.options.some((o) => o.id === option)) {
+      refuse('OPTION_UNKNOWN', `decision '${c.def.id}' has no option '${option}'; its options are ${c.def.decision.options.map((o) => o.id).join(', ')}`, { options: c.def.decision.options.map((o) => o.id) });
+    }
+  };
+  // A conditional step applies only once its decision picked one of its options.
+  const requireNotSkipped = (c, cond = G.conditionOf(c.run, c.def.id)) => {
+    if (cond?.state === 'skipped') refuse('STEP_SKIPPED', `step '${c.def.id}' does not apply: decision '${cond.decisionId}' chose '${cond.option}'`, { decisionId: cond.decisionId, option: cond.option });
+  };
+  const requireApplies = (c) => {
+    const cond = G.conditionOf(c.run, c.def.id);
+    requireNotSkipped(c, cond);
+    if (cond?.state === 'pending') refuse('CONDITION_PENDING', `step '${c.def.id}' waits on decision '${cond.decisionId}'`, { decisionId: cond.decisionId });
   };
   const requireAssigned = (tx, run, actor) => {
     const root = rootOf(tx, run);
@@ -129,9 +152,11 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         : 'only the run\'s assigned conductor may do this, and the run has none: claim_run first');
     }
   };
-  // Begin work: an open step in a locked phase cannot start.
+  // Begin work: an open step that does not apply (yet), or in a locked phase, cannot start.
   const gateBegin = (c) => {
-    if (c.st.status === 'open' && G.phaseLocked(c.run, c.phase)) refuse('PHASE_LOCKED', `phase '${c.run.definition.phases[c.phase].id}' is locked until every step of the previous phases is done`);
+    if (c.st.status !== 'open') return;
+    requireApplies(c);
+    if (G.phaseLocked(c.run, c.phase)) refuse('PHASE_LOCKED', `phase '${c.run.definition.phases[c.phase].id}' is locked until every step of the previous phases is done`);
   };
   // Complete: phase unlocked and every dependency done.
   const gateComplete = (c) => {
@@ -153,7 +178,8 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     st.status = 'done';
     trail(st, actor, event, { submission: st.signoff });
   }
-  const makeSubmission = (proof, artifacts, actor) => ({ proof, artifacts, submittedBy: actorRecord(actor), submittedAt: iso() });
+  // `option`: a decision's chosen option id, carried into its sign-off.
+  const makeSubmission = (proof, artifacts, actor, option) => ({ proof, artifacts, ...(option !== undefined ? { option } : {}), submittedBy: actorRecord(actor), submittedAt: iso() });
   // Before a submission or sign-off is cleared (reopen, reject, quorum auto-reject),
   // its one full copy moves to `holder.lastCleared` (a step or a checklist item),
   // replacing the previous one: evidence survives, storage stays bounded.
@@ -441,12 +467,14 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
       const proof = reqText(a.proof, 'proof', L.PROOF_MAX_CHARS);
       const accept = optBool(a.accept, 'accept');
       const itemId = optId(a.itemId, 'itemId');
+      const option = optId(a.option, 'option');
       const guard = (tx) => {
         const c = locate(tx, runId, stepId);
         requireNotHuman(c, actor);
         if (c.def.type === 'command') refuse('WRONG_STEP_TYPE', `step '${stepId}' is a command check: run_check proves it`);
         if (c.def.type === 'subprotocol') refuse('DERIVED_STEP', `step '${stepId}' completes when its sub-protocol run is done`);
         const item = locateItem(c, itemId);
+        requireOption(c, option);
         gateBegin(c);
         if (c.st.status === 'proof-submitted' || c.st.status === 'done') refuse('INVALID_TRANSITION', `step '${stepId}' is ${c.st.status}`, { status: c.st.status });
         if (item && item.status !== 'open') refuse('INVALID_TRANSITION', `item '${itemId}' is ${item.status}`, { status: item.status, itemId });
@@ -469,7 +497,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
       return mutate((tx) => {
         const { c, item } = guard(tx);
         markStarted(c.st, actor);
-        const sub = makeSubmission(proof, artifacts, actor);
+        const sub = makeSubmission(proof, artifacts, actor, option);
         if (item) {
           item.status = 'proof-submitted';
           item.submission = sub;
@@ -573,6 +601,8 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         const c = locate(tx, runId, stepId);
         if (actor.kind !== 'human') requireAssigned(tx, c.run, actor);
         if (c.def.type === 'subprotocol') refuse('DERIVED_STEP', `step '${stepId}' follows its sub-protocol run ${c.st.childRunId ?? ''}: reopen a step inside that run`);
+        requireNotSkipped(c);
+        if (c.def.type === 'decision' && c.st.status === 'done') refuse('DECISION_FINAL', `decision '${stepId}' is final: a done decision cannot be reopened`);
         const item = locateItem(c, itemId);
         if (item ? item.status !== 'accepted' : c.st.status !== 'done') {
           const status = item ? item.status : c.st.status;
@@ -600,14 +630,21 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
       });
     },
 
-    // HTTP only: a human signs off a human step.
+    // HTTP only: a human signs off a human step, or records a human-decided
+    // decision (`option`, with `proof` as the justification).
     async humanSignoff(runId, stepId, args, actor = HUMAN) {
       if (actor.kind !== 'human') refuse('HUMAN_ONLY', 'only a human signs off a human step');
       const a = isObj(args) ? args : {};
       const proof = reqText(a.proof, 'proof', L.PROOF_MAX_CHARS);
+      const option = optId(a.option, 'option');
       const guard = (tx) => {
         const c = locate(tx, runId, stepId);
-        if (c.def.type !== 'human') refuse('WRONG_STEP_TYPE', `step '${stepId}' is a ${c.def.type} step, not a human sign-off`);
+        if (c.def.type !== 'human' && !humanDecision(c.def)) {
+          refuse('WRONG_STEP_TYPE', c.def.type === 'decision'
+            ? `decision '${stepId}' is decided by a worker over MCP, not in the page`
+            : `step '${stepId}' is a ${c.def.type} step, not a human sign-off`);
+        }
+        requireOption(c, option);
         if (c.st.status === 'done') refuse('INVALID_TRANSITION', `step '${stepId}' is already done`, { status: 'done' });
         gateBegin(c);
         gateComplete(c);
@@ -619,10 +656,14 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
       const out = await mutate((tx) => {
         const { c } = guard(tx);
         markStarted(c.st, actor);
-        complete(c.st, makeSubmission(proof, artifacts, actor), actor, 'signed-off');
+        complete(c.st, makeSubmission(proof, artifacts, actor, option), actor, 'signed-off');
         settle(tx, c.run);
         const tail = c.run.status === 'done' ? '; the run is now done' : '';
-        notifier.enqueue(c.run.id, stepId, `[code-protocol] A human signed off step "${messageTitle(c.def.title)}" in run "${messageTitle(c.run.title)}" (${c.run.id})${tail}. Read it with code-protocol__get_run.`);
+        const where = `"${messageTitle(c.def.title)}" in run "${messageTitle(c.run.title)}" (${c.run.id})`;
+        const text = c.def.type === 'decision'
+          ? `[code-protocol] A human decided ${where}: "${messageTitle(c.def.decision.options.find((o) => o.id === option).label)}"${tail}. Read it with code-protocol__get_run.`
+          : `[code-protocol] A human signed off step ${where}${tail}. Read it with code-protocol__get_run.`;
+        notifier.enqueue(c.run.id, stepId, text);
         return { runId: c.run.id, stepId };
       });
       notifier.kick();

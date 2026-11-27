@@ -5,8 +5,10 @@ import { STEP_TYPE_INFO } from '@/lib/stepTypes';
 import type { StepDef } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-export function StepCard({ step, selected, errors, canMoveUp, canMoveDown, onSelect, onMove }: {
+export function StepCard({ step, condition, selected, errors, canMoveUp, canMoveDown, onSelect, onMove }: {
   step: StepDef;
+  /** The step's condition as text (`when <decision> = <labels>`), or null. */
+  condition: string | null;
   selected: boolean;
   errors: string[];
   canMoveUp: boolean;
@@ -16,7 +18,7 @@ export function StepCard({ step, selected, errors, canMoveUp, canMoveDown, onSel
 }) {
   return (
     <div className="flex items-stretch gap-1">
-      <div className="flex shrink-0 flex-col justify-center">
+      <div data-arrow-obstacle className="flex shrink-0 flex-col justify-center">
         <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Move step ${step.id} up`} disabled={!canMoveUp} onClick={() => onMove(-1)}><ArrowUpIcon /></Button>
         <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Move step ${step.id} down`} disabled={!canMoveDown} onClick={() => onMove(1)}><ArrowDownIcon /></Button>
       </div>
@@ -37,6 +39,12 @@ export function StepCard({ step, selected, errors, canMoveUp, canMoveDown, onSel
           <span className="font-mono text-xs text-muted-foreground">{step.id}</span>
           {errors.length > 0 && <Badge variant="destructive">{errors.length === 1 ? '1 error' : `${errors.length} errors`}</Badge>}
         </span>
+        {condition && <span className="text-xs text-muted-foreground">{condition}</span>}
+        {step.decision && (
+          <ul aria-label="Options" className="grid gap-0.5 text-xs">
+            {step.decision.options.map((o) => <li key={o.id}>• {o.label || o.id}</li>)}
+          </ul>
+        )}
         {step.dependsOn.length > 0 && <span className="text-xs text-muted-foreground">depends on: {step.dependsOn.join(', ')}</span>}
         {errors.map((m, i) => <span key={i} className="text-xs text-destructive">{m}</span>)}
       </button>
