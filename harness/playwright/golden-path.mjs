@@ -3,11 +3,14 @@
 // PROJECTS_ROOT, then drives the editor and the run tracker in real Chromium: defines a protocol, checks
 // the column/arrow layout geometry (two viewports, light and dark), hits a revision conflict, starts a run,
 // lets the conductor and a worker prove steps over MCP (the page updates live, no reload), runs a check,
-// signs off as a human, reopens with a cascade and reassigns the conductor, writing screenshots/NN-<name>.png.
+// signs off as a human, reopens with a cascade and reassigns the conductor, then builds a branching protocol
+// (a decision, steps per option, a step spanning both) and runs it decided by a human in the page and by a worker
+// over MCP, writing screenshots/NN-<name>.png.
 // The page loads through the fake cc at /plugins/code-protocol/ (harness/playwright/ccHost.mjs), which serves cc's
 // pluginBridge.js and pluginTheme.css from the checkout in CC_SOURCE_DIR and proxies the rest to the plugin.
 // Fails (exit 1) on any failed assertion, or any response >= 400, failed request, console or page error or CSP
-// violation (see `guard`); the only tolerances are the step-4 409 and the stream aborted by navigation.
+// violation (see `guard`); the only tolerances are the step-4 409, the DECISION_FINAL 409 of step 14 and the stream
+// aborted by navigation.
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -118,6 +121,20 @@ async function assertArrows(page, label, expected = 2) {
   }
 }
 
+// Branch columns: the per-option cards sit side by side, a two-option card spans exactly both columns, the step
+// after the branch runs full width, and nothing widens the page (only the board scrolls).
+async function assertBranchLayout(page, label) {
+  const box = (sel) => page.locator(sel).first().evaluate((e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top }; });
+  const [alpha, beta] = [await box('[data-step-id="alpha"]'), await box('[data-step-id="beta"]')];
+  assert.ok(Math.abs(alpha.t - beta.t) <= 2, `${label}: Alpha and Beta share a row (${alpha.t} vs ${beta.t})`);
+  assert.ok(alpha.r <= beta.l, `${label}: Alpha sits left of Beta (${alpha.r} > ${beta.l})`);
+  const both = await page.locator('[data-step-id="both"]').evaluate((e) => { const r = e.closest('[data-cell]').getBoundingClientRect(); return { l: r.left, r: r.right }; });
+  const [colA, colB] = [await box('[data-branch="choose"] [data-option-id="option-a"]'), await box('[data-branch="choose"] [data-option-id="option-b"]')];
+  assert.ok(Math.abs(both.l - colA.l) <= 2 && Math.abs(both.r - colB.r) <= 2, `${label}: the spanning card covers both columns (${JSON.stringify({ both, colA, colB })})`);
+  const [choose, rejoin] = [await box('[data-step-id="choose"]'), await box('[data-step-id="rejoin"]')];
+  assert.ok(Math.abs(choose.l - rejoin.l) <= 2 && Math.abs(choose.r - rejoin.r) <= 2, `${label}: the rejoin card is full width like the decision (${JSON.stringify({ choose, rejoin })})`);
+  await assertNoOverflow(page, label);
+}
 
 // ---- editor helpers ----
 async function editStep(page, locator, spec) {
@@ -133,6 +150,7 @@ async function editStep(page, locator, spec) {
     }
   }
   for (const d of spec.dependsOn ?? []) await form.getByRole('checkbox', { name: new RegExp(`${d}$`) }).check();
+  if (spec.question) await form.getByLabel('Question').fill(spec.question);
   if (spec.id) await form.getByLabel('Step id').fill(spec.id);
 }
 
@@ -418,6 +436,103 @@ async function main() {
     await page.locator(`[data-run-id="${runId}"]`).waitFor();
     await shot(page, '17-run-list');
     await g.assertClean('run list');
+
+    // 13. Branches in the editor: a decision, a step per option, a step on both, a rejoin; a later phase on one option
+    await page.goto(`${PAGE}/?view=protocol&id=new`);
+    await page.getByLabel('Name', { exact: true }).fill('Branching release');
+    const decide = phaseAt(page, 0);
+    await decide.getByLabel('Phase title').fill('Decide');
+    await decide.getByLabel('Phase id').fill('decide');
+    await editStep(page, decide.locator('[data-step-id]').nth(0), { title: 'Choose', id: 'choose', type: 'decision', question: 'Ship through which channel?' });
+    const branch = () => phaseAt(page, 0).getByRole('group', { name: 'Branch: Choose' });
+    for (const [option, title, id] of [['Option A', 'Alpha work', 'alpha'], ['Option B', 'Beta work', 'beta'], ['Option A', 'Both channels', 'both']]) {
+      await branch().getByRole('button', { name: `Add step to ${option}`, exact: true }).click();
+      await editStep(page, branch().locator('[data-step-id]').last(), { title, id });
+    }
+    await stepForm(page).getByRole('checkbox', { name: /Option B/ }).check();
+    await phaseAt(page, 0).getByRole('button', { name: 'Add step', exact: true }).click();
+    await editStep(page, phaseAt(page, 0).locator('[data-step-id]').last(), { title: 'Rejoin', id: 'rejoin' });
+    await page.getByRole('button', { name: 'Add phase' }).click();
+    const later = phaseAt(page, 1);
+    await later.getByLabel('Phase title').fill('Follow up');
+    await later.getByLabel('Phase id').fill('follow-up');
+    await editStep(page, later.locator('[data-step-id]').nth(0), { title: 'Beta follow-up', id: 'beta-follow' });
+    await stepForm(page).getByLabel('Condition').selectOption('choose');
+    await stepForm(page).getByRole('checkbox', { name: /Option B/ }).check();
+    await stepForm(page).getByRole('checkbox', { name: /Option A/ }).uncheck();
+    await later.getByRole('button', { name: 'Add step', exact: true }).click();
+    await editStep(page, later.locator('[data-step-id]').last(), { title: 'Release', id: 'release', type: 'human' });
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByText('rev 1').waitFor();
+    const branchId = new URL(page.url()).searchParams.get('id');
+    const saved = (await http('GET', `/api/protocols/${branchId}`)).json.protocol;
+    assert.deepEqual(saved.phases[0].steps.map((x) => [x.id, x.when?.options ?? null]), [['choose', null], ['alpha', ['option-a']], ['beta', ['option-b']], ['both', ['option-a', 'option-b']], ['rejoin', null]]);
+    assert.deepEqual(saved.phases[1].steps[0].when, { step: 'choose', options: ['option-b'] });
+    await card(page, 'both').click();
+    await shot(page, '18-editor-branch');
+    for (const size of [DESKTOP, NARROW, { width: 360, height: 800 }]) {
+      await page.setViewportSize(size);
+      await assertBranchLayout(page, `branch editor at ${size.width}`);
+    }
+    await shot(page, '18-editor-branch-360');
+    await page.setViewportSize(DESKTOP);
+    await phaseAt(page, 1).getByRole('group', { name: 'Branch: Choose' }).getByText('Branches of').waitFor();
+    await phaseAt(page, 1).scrollIntoViewIfNeeded();
+    await shot(page, '18-editor-cross-phase');
+    await g.assertClean('branch editor');
+
+    // 14. Run 1, decided by a human in the page: every column pending, then Option A greys Beta and completes the phase
+    const run1 = (await http('POST', '/api/runs', { protocolId: branchId, title: 'Branch run (human)', project: 'demo', conductorSessionId: 'c0nd0001' })).json.run.id;
+    await page.goto(`${PAGE}/?view=run&id=${run1}&step=choose`);
+    await page.getByRole('heading', { name: 'Branch run (human)' }).waitFor();
+    const states = () => runPhase(page, 'decide').locator('[data-branch="choose"] [data-option-id]').evaluateAll((els) => els.map((e) => e.getAttribute('data-column-state')));
+    assert.deepEqual(await states(), ['pending', 'pending']);
+    assert.equal(await card(page, 'alpha').getAttribute('data-status'), 'pending');
+    await assertBranchLayout(page, 'run, pending');
+    await shot(page, '19-run-branch-pending');
+    await details(page).getByRole('radio', { name: /Option A/ }).check();
+    await details(page).getByLabel('Why').fill('The A channel is ready today.');
+    await details(page).getByRole('button', { name: 'Record decision' }).click();
+    await until(async () => (await card(page, 'beta').getAttribute('data-status')) === 'skipped', 'Beta skipped');
+    assert.deepEqual(await states(), ['chosen', 'skipped']);
+    assert.match(await card(page, 'beta').innerText(), /not applicable: Choose chose Option A/);
+    assert.equal(await runPhase(page, 'follow-up').locator('[data-step-id="beta-follow"]').getAttribute('data-status'), 'skipped');
+    await until(() => fake.prompts().find((r) => /A human decided "Choose"/.test(r.body?.text ?? '')), 'the decision message to the conductor');
+    await assertContrast(page, 'skipped card text (light)', { selector: '[data-status=skipped]', min: 4.5 });
+    await assertContrast(page, 'skipped card border (light)', { selector: '[data-status=skipped]', prop: 'borderTopColor', min: 3 });
+    for (const stepId of ['alpha', 'both', 'rejoin']) await mcp('submit_proof', { runId: run1, stepId, proof: `${stepId} done` , accept: true }, CONDUCTOR);
+    await until(async () => (await runPhase(page, 'decide').getAttribute('data-phase-status')) === 'complete', 'Decide complete with Beta skipped');
+    await details(page).getByText('Decisions are final.').waitFor();
+    assert.equal(await details(page).getByRole('button', { name: 'Reopen step' }).count(), 0, 'a done decision offers no reopen');
+    await shot(page, '19-run-branch-decided');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await assertContrast(page, 'skipped card text (dark)', { selector: '[data-status=skipped]', min: 4.5 });
+    await assertContrast(page, 'skipped card border (dark)', { selector: '[data-status=skipped]', prop: 'borderTopColor', min: 3 });
+    await shot(page, '19-run-branch-decided-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await g.assertClean('human-decided run');
+
+    // 15. Run 2, decided by a worker over MCP and accepted by the conductor: Option B, the reverse; the decision is final
+    const workerBody = structuredClone(saved);
+    workerBody.phases[0].steps[0].decision.decider = 'worker';
+    const workerProto = (await http('POST', '/api/protocols', { name: 'Branching release (worker)', description: '', phases: workerBody.phases })).json.protocol;
+    const run2 = (await http('POST', '/api/runs', { protocolId: workerProto.id, title: 'Branch run (worker)', project: 'demo', conductorSessionId: 'c0nd0001' })).json.run.id;
+    await page.goto(`${PAGE}/?view=run&id=${run2}&step=choose`);
+    await page.getByRole('heading', { name: 'Branch run (worker)' }).waitFor();
+    assert.equal(await details(page).getByRole('button', { name: 'Record decision' }).count(), 0, 'a worker decision has no page form');
+    await mcp('submit_proof', { runId: run2, stepId: 'choose', option: 'option-b', proof: 'B reaches more users.' }, WORKER);
+    await mcp('review_proof', { runId: run2, stepId: 'choose', verdict: 'accept' }, CONDUCTOR);
+    await until(async () => (await card(page, 'alpha').getAttribute('data-status')) === 'skipped', 'Alpha skipped');
+    assert.deepEqual(await states(), ['skipped', 'chosen']);
+    assert.equal(await card(page, 'beta').getAttribute('data-status'), 'open');
+    const finalDone = g.expectFailure({ method: 'POST', path: `${PLUGIN_PATH}/api/runs/${run2}/steps/choose/reopen`, status: 409 }); // the refusal this step provokes
+    const reopen = await page.evaluate(async (url) => { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'change of mind' }) }); return { status: r.status, body: await r.json() }; }, `api/runs/${run2}/steps/choose/reopen`);
+    finalDone();
+    assert.deepEqual([reopen.status, reopen.body.code], [409, 'DECISION_FINAL']);
+    await shot(page, '20-run-branch-worker');
+    await g.assertClean('worker-decided run');
   }, { headless: true, viewport: DESKTOP });
 }
 

@@ -78,7 +78,7 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
           {block.rows.map((row, i) => (
             <div key={i} className={cn('grid gap-2', cols)}>
               {row.map((cell) => (
-                <div key={cell.block.kind === 'step' ? cell.block.stepId : `branch:${cell.block.decisionId}`} className={cn('min-w-0', COL_START[cell.col + 1], COL_SPAN[cell.span])}>
+                <div key={cell.block.kind === 'step' ? cell.block.stepId : `branch:${cell.block.decisionId}`} data-cell={cell.options.join(' ')} className={cn('min-w-0', COL_START[cell.col + 1], COL_SPAN[cell.span])}>
                   <BlockView block={cell.block} r={r} />
                 </div>
               ))}
