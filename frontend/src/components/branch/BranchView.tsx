@@ -14,6 +14,8 @@ export interface BranchRender {
   columnState?: (decisionId: string, optionId: string) => ColumnState;
   /** The editor: a control under each column (its "Add step"). */
   columnFooter?: (decisionId: string, optionId: string) => ReactNode;
+  /** The editor: warn when no column order fits (the run view shows the list without the warning). */
+  showConflict?: boolean;
 }
 
 /** A phase's blocks in order: steps full width, branches as columns. */
@@ -34,6 +36,25 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
   const title = r.decisionTitle(id);
   const cols = GRID_COLS[columns.length] ?? GRID_COLS[GRID_COLS.length - 1];
   const labels = (options: string[]) => options.map((o) => r.optionLabel(id, o)).join(', ');
+  // One header per option: its label and, in a run, whether it was chosen, skipped or not decided yet.
+  const header = (o: string) => {
+    const state = r.columnState?.(id, o);
+    return (
+      <div
+        key={o}
+        data-option-id={o}
+        data-column-state={state}
+        className={cn(
+          'min-w-0 rounded border px-2 py-1 text-xs font-medium',
+          state === 'chosen' && 'border-success/60 bg-success/10',
+          (state === 'skipped' || state === 'pending') && 'border-dashed border-muted-foreground/80 text-muted-foreground',
+        )}
+      >
+        {r.optionLabel(id, o)}
+        {state && state !== 'pending' && <span className="ml-1 font-normal">({state})</span>}
+      </div>
+    );
+  };
   return (
     <div role="group" aria-label={`Branch: ${title}`} data-branch={id} className="grid min-w-0 gap-2 rounded-md border border-dashed p-2">
       {block.foreign && (
@@ -43,38 +64,23 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
       )}
       {block.conflict ? (
         <>
-          <Alert variant="warning" role="status">
-            <p className="col-start-2">No column order keeps every multi-option step’s options side by side: {block.conflict.join(', ')}. Shown as a list.</p>
-          </Alert>
+          {r.showConflict && (
+            <Alert variant="warning" role="status">
+              <p className="col-start-2">No column order keeps every multi-option step’s options side by side: {block.conflict.join(', ')}. Shown as a list.</p>
+            </Alert>
+          )}
+          <div className="flex flex-wrap gap-2">{columns.map(header)}</div>
           {block.rows.map((row, i) => row.map((cell) => (
             <div key={`${i}`} className="grid min-w-0 gap-1">
               <p className="text-xs text-muted-foreground">on {labels(cell.options)}</p>
               <BlockView block={cell.block} r={r} />
             </div>
           )))}
+          {r.columnFooter && <div className="flex flex-wrap gap-2">{columns.map((o) => <div key={o} className="min-w-0">{r.columnFooter!(id, o)}</div>)}</div>}
         </>
       ) : (
         <>
-          <div className={cn('grid gap-2', cols)}>
-            {columns.map((o) => {
-              const state = r.columnState?.(id, o);
-              return (
-                <div
-                  key={o}
-                  data-option-id={o}
-                  data-column-state={state}
-                  className={cn(
-                    'min-w-0 rounded border px-2 py-1 text-xs font-medium',
-                    state === 'chosen' && 'border-success/60 bg-success/10',
-                    (state === 'skipped' || state === 'pending') && 'border-dashed border-muted-foreground/80 text-muted-foreground',
-                  )}
-                >
-                  {r.optionLabel(id, o)}
-                  {state && state !== 'pending' && <span className="ml-1 font-normal">({state})</span>}
-                </div>
-              );
-            })}
-          </div>
+          <div className={cn('grid gap-2', cols)}>{columns.map(header)}</div>
           {block.rows.map((row, i) => (
             <div key={i} className={cn('grid gap-2', cols)}>
               {row.map((cell) => (

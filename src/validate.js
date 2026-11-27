@@ -63,8 +63,11 @@ export function validateProtocol(body, { protocols, selfId = null }) {
     err('phases', 'FIELD_INVALID', `must have at most ${L.PHASES_MAX} phases`);
   } else {
     const phaseIds = new Set();
+    // Positions index the normalized `phases` (non-object phases and steps are left out of it); `paths` maps
+    // them back to the body paths errors name.
     const stepPhase = new Map(); // stepId → phase index
     const stepPos = new Map(); // stepId → {pi, si}
+    const paths = []; // [phase index] → {phase: body path, steps: [body path]}
     body.phases.forEach((ph, pi) => {
       const pp = `phases[${pi}]`;
       if (!isObj(ph)) { err(pp, 'FIELD_INVALID', 'must be an object'); return; }
@@ -81,7 +84,9 @@ export function validateProtocol(body, { protocols, selfId = null }) {
         ...(ph.when !== undefined ? { when: validateWhen(ph.when, `${pp}.when`, err) } : {}),
         steps: [],
       };
+      const cpi = phases.length;
       phases.push(phase);
+      paths.push({ phase: pp, steps: [] });
       if (!Array.isArray(ph.steps) || ph.steps.length === 0) { err(`${pp}.steps`, 'FIELD_INVALID', 'must be a non-empty array'); return; }
       if (ph.steps.length > L.STEPS_PER_PHASE_MAX) { err(`${pp}.steps`, 'FIELD_INVALID', `must have at most ${L.STEPS_PER_PHASE_MAX} steps`); return; }
       ph.steps.forEach((s, si) => {
@@ -91,13 +96,14 @@ export function validateProtocol(body, { protocols, selfId = null }) {
         const step = validateStep(s, sp, { text, slug, err, protocols, selfId });
         if (step.id !== null) {
           if (stepPhase.has(step.id)) err(`${sp}.id`, 'DUPLICATE_ID', `step id '${step.id}' is used twice in this protocol`);
-          else { stepPhase.set(step.id, pi); stepPos.set(step.id, { pi, si }); }
+          else { stepPhase.set(step.id, cpi); stepPos.set(step.id, { pi: cpi, si: phase.steps.length }); }
         }
         phase.steps.push(step);
+        paths[cpi].steps.push(sp);
       });
     });
-    checkDependencies(phases, stepPhase, err);
-    checkConditions(phases, stepPos, err);
+    checkDependencies(phases, stepPhase, paths, err);
+    checkConditions(phases, stepPos, paths, err);
   }
   if (errors.length === 0) checkSubprotocolCycles(phases, { protocols, selfId, err });
   if (errors.length > 0) {
@@ -239,7 +245,7 @@ function validateWhen(w, path, err) {
 // Every condition names an earlier decision step and options it has. A step's
 // decision sits in an earlier phase or earlier in its own phase; a phase's
 // decision sits in an earlier phase.
-function checkConditions(phases, stepPos, err) {
+function checkConditions(phases, stepPos, paths, err) {
   const check = (when, path, ok, what) => {
     if (!when) return;
     const pos = stepPos.get(when.step);
@@ -252,17 +258,17 @@ function checkConditions(phases, stepPos, err) {
     if (unknown.length > 0) err(path, 'CONDITION_OPTION_UNKNOWN', `decision '${when.step}' has no option ${unknown.map((o) => `'${o}'`).join(', ')}; its options are ${known.join(', ')}`);
   };
   phases.forEach((ph, pi) => {
-    check(ph.when, `phases[${pi}].when`, (pos) => pos.pi < pi, `phase '${ph.id}'`);
+    check(ph.when, `${paths[pi].phase}.when`, (pos) => pos.pi < pi, `phase '${ph.id}'`);
     ph.steps.forEach((s, si) => {
-      check(s.when, `phases[${pi}].steps[${si}].when`, (pos) => pos.pi < pi || (pos.pi === pi && pos.si < si), `step '${s.id}'`);
+      check(s.when, `${paths[pi].steps[si]}.when`, (pos) => pos.pi < pi || (pos.pi === pi && pos.si < si), `step '${s.id}'`);
     });
   });
 }
 
-function checkDependencies(phases, stepPhase, err) {
+function checkDependencies(phases, stepPhase, paths, err) {
   phases.forEach((ph, pi) => ph.steps.forEach((s, si) => {
     for (const d of s.dependsOn) {
-      const path = `phases[${pi}].steps[${si}].dependsOn`;
+      const path = `${paths[pi].steps[si]}.dependsOn`;
       if (d === s.id) err(path, 'DEPENDENCY_SELF', `step '${s.id}' depends on itself`);
       else if (!stepPhase.has(d)) err(path, 'DEPENDENCY_UNKNOWN', `step '${s.id}' depends on unknown step '${d}'`);
       else if (stepPhase.get(d) !== pi) err(path, 'DEPENDENCY_CROSS_PHASE', `step '${s.id}' depends on '${d}' in another phase; dependencies stay inside one phase`);
@@ -290,7 +296,7 @@ function checkDependencies(phases, stepPhase, err) {
           const key = [...cycle].slice(0, -1).sort().join(',');
           if (!reported.has(key)) {
             reported.add(key);
-            err(`phases[${pi}].steps`, 'DEPENDENCY_CYCLE', `dependency cycle: ${cycle.join(' -> ')}`);
+            err(`${paths[pi].phase}.steps`, 'DEPENDENCY_CYCLE', `dependency cycle: ${cycle.join(' -> ')}`);
           }
         } else if (!state.has(d)) visit(d);
       }

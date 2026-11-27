@@ -90,3 +90,13 @@ describe('RunList', () => {
     expect(s.to('GET api/runs')).toHaveLength(2);
   });
 });
+
+// Invariant: the phase half of a run's progress line counts skipped phases the way the step half counts skipped steps.
+describe('RunList skipped counts', () => {
+  it('a run whose second phase was skipped reads 1/2 phases · 1 skipped', async () => {
+    stubFetch({ ...routes(), 'GET api/runs': { runs: [brief(undefined, { status: 'done', progress: { steps: 4, stepsDone: 2, stepsSkipped: 2, phases: 2, phasesComplete: 1, phasesSkipped: 1 } })] } });
+    render(<RunList status="all" />);
+    const row = await screen.findByRole('button', { name: /Release 1\.0/ });
+    expect(row.textContent).toContain('2/4 steps · 2 skipped · 1/2 phases · 1 skipped');
+  });
+});

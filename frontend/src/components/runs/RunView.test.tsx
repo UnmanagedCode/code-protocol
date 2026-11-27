@@ -209,3 +209,22 @@ describe('RunDetail branches', () => {
     expect(screen.getByRole('region', { name: 'Phase: Late' }).getAttribute('data-phase-status')).toBe('locked');
   });
 });
+
+// Invariant: a run whose branch has no fitting column order still shows, per option, whether it was chosen or skipped,
+// as a plain list without the editor's warning.
+describe('RunDetail conflicting branch', () => {
+  it('lists the cells and marks each option chosen or skipped, with no warning', async () => {
+    const run = decisionRun('a');
+    const [choose, alpha, beta, after] = run.phases[0]!.steps;
+    choose!.decision!.options.push({ id: 'c', label: 'Gamma' });
+    alpha!.when = { step: 'choose', options: ['a', 'b'] };
+    beta!.when = { step: 'choose', options: ['b', 'c'] };
+    after!.when = { step: 'choose', options: ['c', 'a'] };
+    await open(undefined, run);
+    const group = screen.getByRole('group', { name: 'Branch: Choose' });
+    expect(within(group).queryByRole('status')).toBeNull();
+    expect(['a', 'b', 'c'].map((o) => group.querySelector(`[data-option-id="${o}"]`)!.getAttribute('data-column-state'))).toEqual(['chosen', 'skipped', 'skipped']);
+    for (const id of ['alpha-step', 'beta-step', 'after']) expect(group.querySelector(`[data-step-id="${id}"]`)).toBeTruthy();
+    expect(group.textContent).toContain('on Beta, Gamma');
+  });
+});

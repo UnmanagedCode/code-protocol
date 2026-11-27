@@ -6,7 +6,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { useLiveEvents } from '@/hooks/useLiveEvents';
 import { useResource } from '@/hooks/useResource';
 import { endpoints, type RunStatusFilter } from '@/lib/endpoints';
-import { stepCount, target, when } from '@/lib/format';
+import { phaseCount, stepCount, target, when } from '@/lib/format';
 import { go } from '@/lib/route';
 import { runBadge } from '@/lib/statusStyle';
 import type { RunBrief } from '@/lib/types';
@@ -49,7 +49,7 @@ export function RunList({ status }: { status: RunStatusFilter }) {
               </span>
               <span className="line-clamp-1 text-sm text-muted-foreground">{r.protocolName}</span>
               <span className="text-xs text-muted-foreground">
-                {stepCount(r.progress)} · {r.progress.phasesComplete}/{r.progress.phases} phases · {r.conductorSessionId ?? 'unassigned'} · {target(r.project, r.worktree)} · {when(r.createdAt)}
+                {stepCount(r.progress)} · {phaseCount(r.progress)} · {r.conductorSessionId ?? 'unassigned'} · {target(r.project, r.worktree)} · {when(r.createdAt)}
               </span>
             </button>
           </li>

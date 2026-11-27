@@ -383,8 +383,12 @@ describe('decisions and branches', () => {
       st('bc', 'BC', { when: { step: 'choose', options: ['b', 'c'] } }),
       st('ca', 'CA', { when: { step: 'choose', options: ['c', 'a'] } }),
     ]) } });
-    const status = within(within(phaseOf('Build')).getByRole('group', { name: 'Branch: Choose' })).getByRole('status');
-    expect(status.textContent).toContain('No column order keeps every multi-option step’s options side by side: ab, bc, ca');
+    const group = within(within(phaseOf('Build')).getByRole('group', { name: 'Branch: Choose' }));
+    expect(group.getByRole('status').textContent).toContain('No column order keeps every multi-option step’s options side by side: ab, bc, ca');
+    // The list keeps one "Add step to" per option.
+    for (const label of ['Alpha', 'Beta', 'Gamma']) expect(group.getByRole('button', { name: `Add step to ${label}` })).toBeTruthy();
+    await user.click(group.getByRole('button', { name: 'Add step to Gamma' }));
+    expect(group.getByRole('button', { name: /Step 5/ }).textContent).toContain('when Choose = Gamma');
   });
 
   it('the phase "Applies" control writes the phase condition', async () => {

@@ -153,3 +153,29 @@ test('the stored form keeps when only where given, with options deduplicated; ne
   assert.equal('when' in p3, false);
   assert.deepEqual(p1.steps[0].decision, { question: 'Which?', decider: 'worker', options: opts('a', 'b') });
 });
+
+test('a non-object phase or step before others leaves every later error at its own body path, over validateProtocol and HTTP', async () => {
+  const { validateProtocol } = await import('../src/validate.js');
+  const { api, startServer } = await import('./_helpers.mjs');
+  const pathsOf = (body) => {
+    try { validateProtocol(body, { protocols: new Map() }); } catch (e) { assert.equal(e.code, 'DEFINITION_INVALID'); return e.details.errors.map((x) => [x.code, x.path]); }
+    throw new Error('expected DEFINITION_INVALID');
+  };
+  const p = (id, steps, extra = {}) => ({ id, title: id, steps, ...extra });
+  // A valid condition behind a junk phase: only the junk phase is reported.
+  const shifted = { name: 'x', phases: ['not-a-phase', p('p', [decision('d'), step('s', 'freeform', when('d', 'a'))])] };
+  assert.deepEqual(pathsOf(shifted), [['FIELD_INVALID', 'phases[0]']]);
+  // Junk steps and phases before real errors: each real error names its body path.
+  assert.deepEqual(pathsOf({ name: 'x', phases: [7, p('p', ['junk', step('s', 'freeform', when('d', 'a')), decision('d')]), p('q', [step('t', 'freeform', { ...when('d', 'zz'), dependsOn: ['s'] })], when('d', 'b'))] }), [
+    ['FIELD_INVALID', 'phases[0]'], ['FIELD_INVALID', 'phases[1].steps[0]'],
+    ['DEPENDENCY_CROSS_PHASE', 'phases[2].steps[0].dependsOn'],
+    ['CONDITION_FORWARD', 'phases[1].steps[1].when'], ['CONDITION_OPTION_UNKNOWN', 'phases[2].steps[0].when'],
+  ]);
+  // Dependencies inside one phase behind a junk phase are not cross-phase; a cycle names its body phase.
+  assert.deepEqual(pathsOf({ name: 'x', phases: [null, p('p', [step('a', 'freeform', { dependsOn: ['b'] }), step('b', 'freeform', { dependsOn: ['a'] })])] }), [['FIELD_INVALID', 'phases[0]'], ['DEPENDENCY_CYCLE', 'phases[1].steps']]);
+
+  const h = await makeEngine();
+  const s = await startServer(h);
+  const res = await api(s.url, 'POST', '/api/protocols', shifted);
+  assert.deepEqual([res.status, res.json.code, res.json.details.errors.map((x) => x.path)], [400, 'DEFINITION_INVALID', ['phases[0]']]);
+});

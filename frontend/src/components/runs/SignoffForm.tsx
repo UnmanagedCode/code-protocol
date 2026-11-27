@@ -80,7 +80,7 @@ export function SignoffForm({ runId, stepId, artifactsRequired, options, onChang
             <Button type="button" variant="ghost" size="sm" aria-label={`Remove artifact ${i + 1}`} onClick={() => setRows(rows.filter((_, k) => k !== i))}><Trash2Icon />Remove</Button>
           </div>
         ))}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" size="sm" onClick={() => setRows([...rows, blankRow('file')])}><PlusIcon />File artifact</Button>
           <Button type="button" variant="outline" size="sm" onClick={() => setRows([...rows, blankRow('content')])}><PlusIcon />Content artifact</Button>
         </div>

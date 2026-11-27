@@ -74,6 +74,7 @@ export function PhaseColumn({ draft, pi, selectedId, errors, onChange, onSelect 
             renderStep,
             decisionTitle: lookup.decisionTitle,
             optionLabel: lookup.optionLabel,
+            showConflict: true,
             columnFooter: (decisionId, optionId) => (
               <Button
                 type="button"

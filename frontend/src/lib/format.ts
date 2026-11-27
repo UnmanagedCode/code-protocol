@@ -23,6 +23,9 @@ export function bytes(n: number): string {
 /** `<done>/<steps> steps`, plus ` · <n> skipped` when steps were skipped. */
 export const stepCount = (p: RunProgress): string => `${p.stepsDone}/${p.steps} steps${p.stepsSkipped > 0 ? ` · ${p.stepsSkipped} skipped` : ''}`;
 
+/** `<complete>/<phases> phases`, plus ` · <n> skipped` when phases were skipped. */
+export const phaseCount = (p: RunProgress): string => `${p.phasesComplete}/${p.phases} phases${p.phasesSkipped > 0 ? ` · ${p.phasesSkipped} skipped` : ''}`;
+
 /** `project/worktree`, `project`, or `no target`. */
 export const target = (project: string | null | undefined, worktree: string | null | undefined): string =>
   (project ? (worktree ? `${project}/${worktree}` : project) : 'no target');

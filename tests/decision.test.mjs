@@ -284,3 +284,20 @@ test('progress counts skipped steps and phases apart from done and complete ones
   assert.deepEqual(v.progress, { steps: 5, stepsDone: 2, stepsSkipped: 3, phases: 2, phasesComplete: 1, phasesSkipped: 1 });
   assert.equal(v.status, 'done');
 });
+
+test('in a still-locked later phase a pending or skipped step is refused CONDITION_PENDING / STEP_SKIPPED before PHASE_LOCKED', async () => {
+  const h = await makeEngine();
+  const { runId } = await startRunOf(h, [
+    phase('one', [decision('d'), step('other')]),
+    phase('two', [step('sa', 'human', when('d', 'a')), step('sb', 'command', { command: { shell: 'true' }, ...when('d', 'b') }), step('plain')]),
+  ]);
+  await refused(h.engine.startStep(runId, 'plain', W), 'PHASE_LOCKED');
+  await refused(h.engine.startStep(runId, 'sa', W), 'CONDITION_PENDING');
+  await refused(h.engine.humanSignoff(runId, 'sa', { proof: 'p' }, HUMAN), 'CONDITION_PENDING');
+  await refused(h.engine.runCheck(runId, 'sb', W), 'CONDITION_PENDING');
+  await decide(h, runId, 'd', 'a');
+  assert.equal(view(h, runId).phases[1].status, 'locked', 'phase two is still locked: other is not done');
+  await refused(h.engine.startStep(runId, 'sb', W), 'STEP_SKIPPED');
+  await refused(h.engine.runCheck(runId, 'sb', W), 'STEP_SKIPPED');
+  await refused(h.engine.humanSignoff(runId, 'sa', { proof: 'p' }, HUMAN), 'PHASE_LOCKED');
+});

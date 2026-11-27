@@ -134,6 +134,24 @@ async function assertBranchLayout(page, label) {
   const [choose, rejoin] = [await box('[data-step-id="choose"]'), await box('[data-step-id="rejoin"]')];
   assert.ok(Math.abs(choose.l - rejoin.l) <= 2 && Math.abs(choose.r - rejoin.r) <= 2, `${label}: the rejoin card is full width like the decision (${JSON.stringify({ choose, rejoin })})`);
   await assertNoOverflow(page, label);
+  await assertArrowsClear(page, label);
+}
+
+// No dependency arrow passes through a card other than its own two: every path is sampled along its length and each
+// point checked against every other card of its phase (1 px inset).
+async function assertArrowsClear(page, label) {
+  const crossings = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].flatMap((p) => {
+    const m = p.getScreenCTM();
+    const len = p.getTotalLength();
+    const points = Array.from({ length: Math.ceil(len) + 1 }, (_, i) => new DOMPoint(p.getPointAtLength(Math.min(i, len)).x, p.getPointAtLength(Math.min(i, len)).y).matrixTransform(m));
+    const cards = [...p.closest('section').querySelectorAll('[data-step-id]')].filter((c) => c.dataset.stepId !== p.dataset.from && c.dataset.stepId !== p.dataset.to);
+    return cards.flatMap((c) => {
+      const r = c.getBoundingClientRect();
+      const n = points.filter((q) => q.x > r.left + 1 && q.x < r.right - 1 && q.y > r.top + 1 && q.y < r.bottom - 1).length;
+      return n > 0 ? [`${p.dataset.from}>${p.dataset.to} crosses ${c.dataset.stepId} (${n} of ${points.length} points)`] : [];
+    });
+  }));
+  assert.deepEqual(crossings, [], `${label}: arrows cross cards`);
 }
 
 // ---- editor helpers ----
@@ -450,8 +468,9 @@ async function main() {
       await editStep(page, branch().locator('[data-step-id]').last(), { title, id });
     }
     await stepForm(page).getByRole('checkbox', { name: /Option B/ }).check();
+    await stepForm(page).getByRole('checkbox', { name: /alpha$/ }).check();
     await phaseAt(page, 0).getByRole('button', { name: 'Add step', exact: true }).click();
-    await editStep(page, phaseAt(page, 0).locator('[data-step-id]').last(), { title: 'Rejoin', id: 'rejoin' });
+    await editStep(page, phaseAt(page, 0).locator('[data-step-id]').last(), { title: 'Rejoin', id: 'rejoin', dependsOn: ['alpha'] });
     await page.getByRole('button', { name: 'Add phase' }).click();
     const later = phaseAt(page, 1);
     await later.getByLabel('Phase title').fill('Follow up');
@@ -468,6 +487,8 @@ async function main() {
     const saved = (await http('GET', `/api/protocols/${branchId}`)).json.protocol;
     assert.deepEqual(saved.phases[0].steps.map((x) => [x.id, x.when?.options ?? null]), [['choose', null], ['alpha', ['option-a']], ['beta', ['option-b']], ['both', ['option-a', 'option-b']], ['rejoin', null]]);
     assert.deepEqual(saved.phases[1].steps[0].when, { step: 'choose', options: ['option-b'] });
+    assert.deepEqual(saved.phases[0].steps.map((x) => x.dependsOn), [[], [], [], ['alpha'], ['alpha']], 'cross-column dependencies');
+    await page.locator('path[data-from="alpha"][data-to="rejoin"]').waitFor({ state: 'attached' });
     await card(page, 'both').click();
     await shot(page, '18-editor-branch');
     for (const size of [DESKTOP, NARROW, { width: 360, height: 800 }]) {
@@ -490,6 +511,11 @@ async function main() {
     assert.equal(await card(page, 'alpha').getAttribute('data-status'), 'pending');
     await assertBranchLayout(page, 'run, pending');
     await shot(page, '19-run-branch-pending');
+    await page.setViewportSize({ width: 320, height: 800 });
+    await details(page).getByRole('button', { name: 'Record decision' }).scrollIntoViewIfNeeded();
+    await assertNoOverflow(page, 'decision form at 320');
+    await shot(page, '19-run-branch-decision-form-320');
+    await page.setViewportSize(DESKTOP);
     await details(page).getByRole('radio', { name: /Option A/ }).check();
     await details(page).getByLabel('Why').fill('The A channel is ready today.');
     await details(page).getByRole('button', { name: 'Record decision' }).click();

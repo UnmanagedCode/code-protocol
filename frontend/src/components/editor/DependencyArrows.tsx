@@ -9,7 +9,7 @@ const MAX_BOW = 28;
 /**
  * The dependency arrows of one phase, drawn over its list container (the `relative` element whose right
  * gutter they bow into). Card boxes are measured relative to that container, so the svg's user space is
- * the container's pixels. The container is held in state (not a ref object): a child's layout effect runs
+ * the container's pixels; every card is measured, so an arrow can route around cards in other branch columns. The container is held in state (not a ref object): a child's layout effect runs
  * before its parent's ref is attached, so a ref would be empty on the first mount. SVG attributes only: the CSP allows no inline style. The textual equivalent is
  * each card's "depends on" line.
  */
@@ -26,7 +26,7 @@ export function DependencyArrows({ container, steps }: { container: HTMLElement 
       const boxes: Record<string, CardBox> = {};
       container.querySelectorAll<HTMLElement>('[data-step-id]').forEach((el) => {
         const r = el.getBoundingClientRect();
-        boxes[el.dataset.stepId!] = { top: r.top - origin.top, bottom: r.bottom - origin.top, right: r.right - origin.left };
+        boxes[el.dataset.stepId!] = { top: r.top - origin.top, bottom: r.bottom - origin.top, right: r.right - origin.left, left: r.left - origin.left };
       });
       setPaths(arrowPaths(boxes, edges, { gutter: GUTTER_BOW, maxBow: MAX_BOW }));
     };

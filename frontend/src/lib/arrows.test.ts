@@ -60,3 +60,78 @@ describe('arrowPaths', () => {
     expect(Math.max(...uncapped)).toBeGreaterThan(28);
   });
 });
+
+// ---- branch columns: arrows route around cards in other columns ----
+type Boxes = Record<string, { top: number; bottom: number; right: number; left: number }>;
+/** Points every ~1px along an `M … L … C …` path. */
+function sample(d: string): [number, number][] {
+  const nums = (s: string) => s.trim().split(/[\s,]+/).map(Number);
+  const out: [number, number][] = [];
+  let at: [number, number] = [0, 0];
+  for (const [, cmd, args] of d.matchAll(/([MLC])([^MLC]*)/g)) {
+    const n = nums(args!);
+    if (cmd === 'M') { at = [n[0]!, n[1]!]; out.push(at); continue; }
+    const to: [number, number] = cmd === 'L' ? [n[0]!, n[1]!] : [n[4]!, n[5]!];
+    const steps = Math.max(2, Math.ceil(Math.hypot(to[0] - at[0], to[1] - at[1])) * (cmd === 'C' ? 3 : 1));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      if (cmd === 'L') out.push([at[0] + (to[0] - at[0]) * t, at[1] + (to[1] - at[1]) * t]);
+      else {
+        const u = 1 - t;
+        const bez = (k: 0 | 1) => u * u * u * at[k] + 3 * u * u * t * n[k]! + 3 * u * t * t * n[2 + k]! + t * t * t * to[k];
+        out.push([bez(0), bez(1)]);
+      }
+    }
+    at = to;
+  }
+  return out;
+}
+/** Every path stays out of every card but its own two, and starts and ends on their right-edge midpoints. */
+function assertClear(cards: Boxes, edges: [string, string][]) {
+  const paths = arrowPaths(cards, edges, { gutter: 8, maxBow: 28 });
+  expect(paths).toHaveLength(edges.length);
+  for (const p of paths) {
+    const [a, b] = [cards[p.from]!, cards[p.to]!];
+    expect(p.start).toEqual({ x: a.right, y: (a.top + a.bottom) / 2 });
+    expect(p.end).toEqual({ x: b.right, y: (b.top + b.bottom) / 2 });
+    for (const [id, c] of Object.entries(cards)) {
+      if (id === p.from || id === p.to) continue;
+      const inside = sample(p.d).filter(([x, y]) => x > c.left + 0.5 && x < c.right - 0.5 && y > c.top + 0.5 && y < c.bottom - 0.5);
+      expect(inside, `${p.from}>${p.to} crosses ${id}: ${p.d}`).toEqual([]);
+    }
+    expect(Math.max(...sample(p.d).map(([x]) => x))).toBeLessThanOrEqual(208 + 28 + 0.001);
+  }
+  return paths;
+}
+// Columns A (0–100) and B (108–208) with 8 px gaps; full-width cards span 0–208.
+const box = (left: number, right: number, top: number, bottom: number) => ({ left, right, top, bottom });
+
+// Invariant: in branch layouts no arrow crosses a card other than its two ends, and every arrow still starts and ends
+// at its cards' right-edge midpoints inside the gutter.
+describe('arrowPaths around branch columns', () => {
+  it('a dependency from a left column to a full-width step goes around the card beside it', () => {
+    const cards = { alpha: box(0, 100, 0, 40), beta: box(108, 208, 0, 40), rejoin: box(0, 208, 48, 88) };
+    const [p] = assertClear(cards, [['alpha', 'rejoin']]);
+    expect(p!.d).toMatch(/ L /);
+  });
+
+  it('a step spanning both columns, a same-row cross-column edge, and an upward edge stay clear', () => {
+    const cards = { alpha: box(0, 100, 0, 40), beta: box(108, 208, 0, 40), both: box(0, 208, 48, 88), rejoin: box(0, 208, 96, 136) };
+    assertClear(cards, [['alpha', 'both'], ['alpha', 'beta'], ['alpha', 'rejoin'], ['beta', 'rejoin'], ['rejoin', 'alpha']]);
+  });
+
+  it('nested branch columns inside a column stay clear of the inner and outer neighbours', () => {
+    const cards = {
+      d2: box(0, 100, 0, 40), tb: box(108, 208, 0, 40),
+      sx: box(0, 46, 48, 88), sy: box(54, 100, 48, 88), tb2: box(108, 208, 48, 120),
+      rejoin: box(0, 208, 128, 168),
+    };
+    assertClear(cards, [['sx', 'rejoin'], ['d2', 'sy'], ['sx', 'sy'], ['sy', 'tb'], ['tb', 'rejoin']]);
+  });
+
+  it('keeps the plain curve when no other card is in the way', () => {
+    const cards = { alpha: box(0, 100, 0, 40), beta: box(108, 208, 0, 40), b2: box(108, 208, 48, 88) };
+    const [p] = assertClear(cards, [['beta', 'b2']]);
+    expect(p!.d).toMatch(/^M 208 20 C /);
+  });
+});
