@@ -86,22 +86,53 @@ function sample(d: string): [number, number][] {
   }
   return out;
 }
-/** Every path stays out of every card but its own two, and starts and ends on their right-edge midpoints. */
-function assertClear(cards: Boxes, edges: [string, string][]) {
-  const paths = arrowPaths(cards, edges, { gutter: 8, maxBow: 28 });
+/**
+ * Every path stays out of every card but its own two and out of every obstacle; inside its own two cards only the
+ * point where it starts or ends (within 4 px of that card's right-edge midpoint) is allowed; it starts and ends on
+ * those midpoints and stays inside the gutter.
+ */
+function assertClear(cards: Boxes, edges: [string, string][], obstacles: Box4[] = []) {
+  const paths = arrowPaths(cards, edges, { gutter: 8, maxBow: 28, obstacles });
   expect(paths).toHaveLength(edges.length);
+  const inside = (c: Box4, [x, y]: [number, number]) => x > c.left + 0.5 && x < c.right - 0.5 && y > c.top + 0.5 && y < c.bottom - 0.5;
+  const edgeRight = Math.max(...Object.values(cards).map((c) => c.right), ...obstacles.map((o) => o.right));
   for (const p of paths) {
     const [a, b] = [cards[p.from]!, cards[p.to]!];
     expect(p.start).toEqual({ x: a.right, y: (a.top + a.bottom) / 2 });
     expect(p.end).toEqual({ x: b.right, y: (b.top + b.bottom) / 2 });
-    for (const [id, c] of Object.entries(cards)) {
-      if (id === p.from || id === p.to) continue;
-      const inside = sample(p.d).filter(([x, y]) => x > c.left + 0.5 && x < c.right - 0.5 && y > c.top + 0.5 && y < c.bottom - 0.5);
-      expect(inside, `${p.from}>${p.to} crosses ${id}: ${p.d}`).toEqual([]);
+    const pts = sample(p.d);
+    for (const [id, c] of [...Object.entries(cards), ...obstacles.map((o, i) => [`obstacle ${i}`, o] as const)]) {
+      const own = id === p.from || id === p.to;
+      const bad = pts.filter((q) => inside(c, q) && !(own && Math.hypot(q[0] - c.right, q[1] - (c.top + c.bottom) / 2) <= 4));
+      expect(bad, `${p.from}>${p.to} crosses ${id}: ${p.d}`).toEqual([]);
     }
-    expect(Math.max(...sample(p.d).map(([x]) => x))).toBeLessThanOrEqual(208 + 28 + 0.001);
+    expect(Math.max(...pts.map(([x]) => x))).toBeLessThanOrEqual(edgeRight + 28 + 0.001);
   }
   return paths;
+}
+type Box4 = { top: number; bottom: number; right: number; left: number };
+/** The axis-parallel segments of a routed path (a cubic has none). */
+function segments(d: string) {
+  const pts = [...d.matchAll(/[ML] (\S+) (\S+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
+  return d.includes('C') ? [] : pts.slice(1).map((q, i) => [pts[i]!, q] as const);
+}
+/** The longest run any two distinct edges share along the same line, in px. */
+function maxShared(paths: { d: string }[]) {
+  let worst = 0;
+  for (let i = 0; i < paths.length; i++) for (let j = i + 1; j < paths.length; j++) {
+    let shared = 0;
+    for (const [p1, p2] of segments(paths[i]!.d)) for (const [q1, q2] of segments(paths[j]!.d)) {
+      const horizontal = p1[1] === p2[1] && q1[1] === q2[1] && Math.abs(p1[1] - q1[1]) < 1;
+      const vertical = p1[0] === p2[0] && q1[0] === q2[0] && Math.abs(p1[0] - q1[0]) < 1;
+      if (!horizontal && !vertical) continue;
+      const k = horizontal ? 0 : 1;
+      const lo = Math.max(Math.min(p1[k], p2[k]), Math.min(q1[k], q2[k]));
+      const hi = Math.min(Math.max(p1[k], p2[k]), Math.max(q1[k], q2[k]));
+      shared += Math.max(0, hi - lo);
+    }
+    worst = Math.max(worst, shared);
+  }
+  return worst;
 }
 // Columns A (0–100) and B (108–208) with 8 px gaps; full-width cards span 0–208.
 const box = (left: number, right: number, top: number, bottom: number) => ({ left, right, top, bottom });
@@ -133,5 +164,49 @@ describe('arrowPaths around branch columns', () => {
     const cards = { alpha: box(0, 100, 0, 40), beta: box(108, 208, 0, 40), b2: box(108, 208, 48, 88) };
     const [p] = assertClear(cards, [['beta', 'b2']]);
     expect(p!.d).toMatch(/^M 208 20 C /);
+  });
+});
+
+// Invariant: column headers, branch footers and step move controls are obstacles like cards; an arrow enters its own
+// cards only at its right-edge ends; distinct routed arrows never run along the same line for more than a stub.
+describe('arrowPaths around headers, controls and its own cards', () => {
+  it('the reviewed layout: a decision above a branch whose second option is empty, with move controls, headers and footers', () => {
+    // Top; Choose; branch [header A | header B]; Alpha in A (on its move controls' right); [footer A | footer B]; Rejoin.
+    const cards = { top: box(28, 208, 0, 40), choose: box(28, 208, 48, 88), alpha: box(36, 100, 136, 176), rejoin: box(28, 208, 216, 256) };
+    const obstacles = [
+      box(0, 24, 0, 40), box(0, 24, 48, 88), box(8, 32, 136, 176), box(0, 24, 216, 256), // move controls
+      box(8, 100, 100, 124), box(108, 200, 100, 124), // column headers
+      box(8, 100, 184, 208), box(108, 200, 184, 208), // "Add step to" footers
+    ];
+    const paths = assertClear(cards, [['alpha', 'top'], ['choose', 'alpha'], ['alpha', 'rejoin']], obstacles);
+    expect(paths.every((p) => p.d.includes(' L '))).toBe(true);
+  });
+
+  it('side-by-side siblings: alpha>beta enters Beta only at its right edge, from the gutter side', () => {
+    const cards = { alpha: box(0, 100, 0, 40), beta: box(108, 208, 0, 60) };
+    const [p] = assertClear(cards, [['alpha', 'beta']]);
+    expect(p!.d.endsWith('L 208 30')).toBe(true);
+    assertClear(cards, [['beta', 'alpha']]);
+  });
+
+  it('nested columns: no two routed arrows share a line beyond a short stub', () => {
+    const cards = {
+      d2: box(0, 100, 0, 40), tb: box(108, 208, 0, 40),
+      sx: box(0, 46, 48, 88), sy: box(54, 100, 48, 88), tb2: box(108, 208, 48, 120),
+      rejoin: box(0, 208, 128, 168),
+    };
+    const paths = assertClear(cards, [['sx', 'rejoin'], ['d2', 'sy'], ['sx', 'sy'], ['sy', 'tb'], ['tb', 'rejoin'], ['d2', 'rejoin'], ['sy', 'rejoin']]);
+    expect(maxShared(paths)).toBeLessThanOrEqual(8);
+  });
+
+  it('six columns fanning into one step stay distinct', () => {
+    const cards: Boxes = { rejoin: box(0, 698, 88, 128) };
+    const obstacles: Box4[] = [];
+    for (let i = 0; i < 6; i++) {
+      cards[`c${i}`] = box(i * 116 + 24, i * 116 + 108, 0, 40);
+      obstacles.push(box(i * 116, i * 116 + 20, 0, 40), box(i * 116, i * 116 + 108, 48, 72));
+    }
+    const paths = assertClear(cards, Array.from({ length: 6 }, (_, i): [string, string] => [`c${i}`, 'rejoin']), obstacles);
+    expect(maxShared(paths)).toBeLessThanOrEqual(8);
   });
 });

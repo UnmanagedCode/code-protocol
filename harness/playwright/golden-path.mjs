@@ -137,21 +137,25 @@ async function assertBranchLayout(page, label) {
   await assertArrowsClear(page, label);
 }
 
-// No dependency arrow passes through a card other than its own two: every path is sampled along its length and each
-// point checked against every other card of its phase (1 px inset).
+// No dependency arrow passes through a card, a column header or an editor control (`[data-arrow-obstacle]`) of its
+// phase; inside its own two cards only the arrowhead end may lie (within 4 px of that card's right-edge midpoint).
+// Every path is sampled each 1 px of its length (1 px inset on every box).
 async function assertArrowsClear(page, label) {
   const crossings = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].flatMap((p) => {
     const m = p.getScreenCTM();
     const len = p.getTotalLength();
     const points = Array.from({ length: Math.ceil(len) + 1 }, (_, i) => new DOMPoint(p.getPointAtLength(Math.min(i, len)).x, p.getPointAtLength(Math.min(i, len)).y).matrixTransform(m));
-    const cards = [...p.closest('section').querySelectorAll('[data-step-id]')].filter((c) => c.dataset.stepId !== p.dataset.from && c.dataset.stepId !== p.dataset.to);
-    return cards.flatMap((c) => {
+    const boxes = [...p.closest('section').querySelectorAll('[data-step-id], [data-arrow-obstacle]')];
+    return boxes.flatMap((c) => {
       const r = c.getBoundingClientRect();
-      const n = points.filter((q) => q.x > r.left + 1 && q.x < r.right - 1 && q.y > r.top + 1 && q.y < r.bottom - 1).length;
-      return n > 0 ? [`${p.dataset.from}>${p.dataset.to} crosses ${c.dataset.stepId} (${n} of ${points.length} points)`] : [];
+      const own = c.dataset.stepId !== undefined && (c.dataset.stepId === p.dataset.from || c.dataset.stepId === p.dataset.to);
+      const tip = [r.right, (r.top + r.bottom) / 2];
+      const n = points.filter((q) => q.x > r.left + 1 && q.x < r.right - 1 && q.y > r.top + 1 && q.y < r.bottom - 1 && !(own && Math.hypot(q.x - tip[0], q.y - tip[1]) <= 4)).length;
+      const what = c.dataset.stepId ?? (c.dataset.optionId ? `header ${c.dataset.optionId}` : c.textContent.trim().slice(0, 30) || c.tagName);
+      return n > 0 ? [`${p.dataset.from}>${p.dataset.to} crosses ${what} (${n} of ${points.length} points)`] : [];
     });
   }));
-  assert.deepEqual(crossings, [], `${label}: arrows cross cards`);
+  assert.deepEqual(crossings, [], `${label}: arrows cross cards or controls`);
 }
 
 // ---- editor helpers ----
@@ -463,9 +467,9 @@ async function main() {
     await decide.getByLabel('Phase id').fill('decide');
     await editStep(page, decide.locator('[data-step-id]').nth(0), { title: 'Choose', id: 'choose', type: 'decision', question: 'Ship through which channel?' });
     const branch = () => phaseAt(page, 0).getByRole('group', { name: 'Branch: Choose' });
-    for (const [option, title, id] of [['Option A', 'Alpha work', 'alpha'], ['Option B', 'Beta work', 'beta'], ['Option A', 'Both channels', 'both']]) {
+    for (const [option, title, id, dependsOn] of [['Option A', 'Alpha work', 'alpha', []], ['Option B', 'Beta work', 'beta', ['alpha']], ['Option A', 'Both channels', 'both', []]]) {
       await branch().getByRole('button', { name: `Add step to ${option}`, exact: true }).click();
-      await editStep(page, branch().locator('[data-step-id]').last(), { title, id });
+      await editStep(page, branch().locator('[data-step-id]').last(), { title, id, dependsOn });
     }
     await stepForm(page).getByRole('checkbox', { name: /Option B/ }).check();
     await stepForm(page).getByRole('checkbox', { name: /alpha$/ }).check();
@@ -487,7 +491,7 @@ async function main() {
     const saved = (await http('GET', `/api/protocols/${branchId}`)).json.protocol;
     assert.deepEqual(saved.phases[0].steps.map((x) => [x.id, x.when?.options ?? null]), [['choose', null], ['alpha', ['option-a']], ['beta', ['option-b']], ['both', ['option-a', 'option-b']], ['rejoin', null]]);
     assert.deepEqual(saved.phases[1].steps[0].when, { step: 'choose', options: ['option-b'] });
-    assert.deepEqual(saved.phases[0].steps.map((x) => x.dependsOn), [[], [], [], ['alpha'], ['alpha']], 'cross-column dependencies');
+    assert.deepEqual(saved.phases[0].steps.map((x) => x.dependsOn), [[], [], ['alpha'], ['alpha'], ['alpha']], 'cross-column dependencies');
     await page.locator('path[data-from="alpha"][data-to="rejoin"]').waitFor({ state: 'attached' });
     await card(page, 'both').click();
     await shot(page, '18-editor-branch');
@@ -497,6 +501,25 @@ async function main() {
     }
     await shot(page, '18-editor-branch-360');
     await page.setViewportSize(DESKTOP);
+    // A decision whose second option is empty, between steps that depend across it: arrows clear the headers and footers.
+    const sparse = await http('POST', '/api/protocols', { name: 'Sparse branch', phases: [{ id: 'only', title: 'Only', steps: [
+      { id: 'top', title: 'Top', type: 'freeform', dependsOn: ['alpha'] },
+      { id: 'choose', title: 'Choose', type: 'decision', decision: { question: 'Which?', decider: 'human', options: [{ id: 'a', label: 'Option A' }, { id: 'b', label: 'Option B' }] } },
+      { id: 'alpha', title: 'Alpha', type: 'freeform', dependsOn: ['choose'], when: { step: 'choose', options: ['a'] } },
+      { id: 'rejoin', title: 'Rejoin', type: 'freeform', dependsOn: ['alpha'] },
+    ] }] });
+    assert.equal(sparse.status, 201, JSON.stringify(sparse.json));
+    await page.goto(`${PAGE}/?view=protocol&id=${sparse.json.protocol.id}`);
+    await page.locator('path[data-from="choose"][data-to="alpha"]').waitFor({ state: 'attached' });
+    for (const size of [DESKTOP, NARROW, { width: 360, height: 800 }]) {
+      await page.setViewportSize(size);
+      await page.waitForTimeout(50);
+      await assertArrowsClear(page, `sparse branch at ${size.width}`);
+    }
+    await page.setViewportSize(DESKTOP);
+    await shot(page, '18-editor-sparse-branch');
+    await page.goto(`${PAGE}/?view=protocol&id=${branchId}`);
+    await page.getByText('rev 1').waitFor();
     await phaseAt(page, 1).getByRole('group', { name: 'Branch: Choose' }).getByText('Branches of').waitFor();
     await phaseAt(page, 1).scrollIntoViewIfNeeded();
     await shot(page, '18-editor-cross-phase');

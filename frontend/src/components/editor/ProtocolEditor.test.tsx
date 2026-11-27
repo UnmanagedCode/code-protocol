@@ -386,7 +386,8 @@ describe('decisions and branches', () => {
     const group = within(within(phaseOf('Build')).getByRole('group', { name: 'Branch: Choose' }));
     expect(group.getByRole('status').textContent).toContain('No column order keeps every multi-option step’s options side by side: ab, bc, ca');
     // The list keeps one "Add step to" per option.
-    for (const label of ['Alpha', 'Beta', 'Gamma']) expect(group.getByRole('button', { name: `Add step to ${label}` })).toBeTruthy();
+    // Each reads its option in its visible text, not only in an accessible name.
+    for (const label of ['Alpha', 'Beta', 'Gamma']) expect(group.getByRole('button', { name: `Add step to ${label}` }).textContent).toBe(`Add step to ${label}`);
     await user.click(group.getByRole('button', { name: 'Add step to Gamma' }));
     expect(group.getByRole('button', { name: /Step 5/ }).textContent).toContain('when Choose = Gamma');
   });

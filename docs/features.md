@@ -21,7 +21,7 @@ The wire contract (arguments, results, refusal codes) is in [protocol.md](protoc
 ## Gating
 
 - **Phase lock.** A phase is locked while an earlier phase has a step that is not settled (done or skipped). An open step in a locked phase reads `locked` and cannot start.
-- **Dependencies.** A step may depend on steps in its own phase. It can be started and proof can be submitted early, but completion is refused (`DEPS_INCOMPLETE`) until every dependency is done. The editor refuses dependency cycles, cross-phase dependencies and unknown or self dependencies when the protocol is saved.
+- **Dependencies.** A step may depend on steps in its own phase. It can be started and proof can be submitted early, but completion is refused (`DEPS_INCOMPLETE`) until every dependency is settled (done or skipped). The editor refuses dependency cycles, cross-phase dependencies and unknown or self dependencies when the protocol is saved.
 - **Conditions.** A step or phase with `when {step, options}` applies only once decision `step` is done with one of `options`:
   - before the decision is done, the step reads `pending` and cannot start (`CONDITION_PENDING`), so no work begins on a branch that may be skipped;
   - when the decision chose another option, the step reads `skipped`, refuses every action (`STEP_SKIPPED`) and counts as done for the phase lock, for dependencies on it and for run completion;

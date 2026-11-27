@@ -44,6 +44,7 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
         key={o}
         data-option-id={o}
         data-column-state={state}
+        data-arrow-obstacle
         className={cn(
           'min-w-0 rounded border px-2 py-1 text-xs font-medium',
           state === 'chosen' && 'border-success/60 bg-success/10',
@@ -58,7 +59,7 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
   return (
     <div role="group" aria-label={`Branch: ${title}`} data-branch={id} className="grid min-w-0 gap-2 rounded-md border border-dashed p-2">
       {block.foreign && (
-        <p className="text-xs text-muted-foreground">
+        <p data-arrow-obstacle className="text-xs text-muted-foreground">
           Branches of <span className="font-medium text-foreground">{title}</span> <span className="font-mono">{id}</span>
         </p>
       )}
@@ -72,11 +73,11 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
           <div className="flex flex-wrap gap-2">{columns.map(header)}</div>
           {block.rows.map((row, i) => row.map((cell) => (
             <div key={`${i}`} className="grid min-w-0 gap-1">
-              <p className="text-xs text-muted-foreground">on {labels(cell.options)}</p>
+              <p data-arrow-obstacle className="text-xs text-muted-foreground">on {labels(cell.options)}</p>
               <BlockView block={cell.block} r={r} />
             </div>
           )))}
-          {r.columnFooter && <div className="flex flex-wrap gap-2">{columns.map((o) => <div key={o} className="min-w-0">{r.columnFooter!(id, o)}</div>)}</div>}
+          {r.columnFooter && <div className="flex flex-wrap gap-2">{columns.map((o) => <div key={o} data-arrow-obstacle className="min-w-0">{r.columnFooter!(id, o)}</div>)}</div>}
         </>
       ) : (
         <>
@@ -92,7 +93,7 @@ export function BranchView({ block, r }: { block: Extract<Block, { kind: 'branch
           ))}
           {r.columnFooter && (
             <div className={cn('grid gap-2', cols)}>
-              {columns.map((o) => <div key={o} className="min-w-0">{r.columnFooter!(id, o)}</div>)}
+              {columns.map((o) => <div key={o} data-arrow-obstacle className="min-w-0">{r.columnFooter!(id, o)}</div>)}
             </div>
           )}
         </>

@@ -18,7 +18,7 @@ export function StepCard({ step, condition, selected, errors, canMoveUp, canMove
 }) {
   return (
     <div className="flex items-stretch gap-1">
-      <div className="flex shrink-0 flex-col justify-center">
+      <div data-arrow-obstacle className="flex shrink-0 flex-col justify-center">
         <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Move step ${step.id} up`} disabled={!canMoveUp} onClick={() => onMove(-1)}><ArrowUpIcon /></Button>
         <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label={`Move step ${step.id} down`} disabled={!canMoveDown} onClick={() => onMove(1)}><ArrowDownIcon /></Button>
       </div>
