@@ -2,12 +2,17 @@ import { CodedError } from './errors.js';
 import { SLUG_RE } from './ids.js';
 import * as L from './limits.js';
 
-export const STEP_TYPES = Object.freeze(['freeform', 'checklist', 'human', 'command', 'quorum', 'subprotocol']);
+export const STEP_TYPES = Object.freeze(['freeform', 'checklist', 'human', 'command', 'quorum', 'subprotocol', 'decision']);
+// Who records a decision step's choice: a human in the page, or a worker over MCP.
+export const DECIDERS = Object.freeze(['human', 'worker']);
 // The field each type requires; refused on every other type.
-const TYPE_FIELD = Object.freeze({ checklist: 'items', command: 'command', quorum: 'quorum', subprotocol: 'protocolId' });
-const ARTIFACT_TYPES = new Set(['freeform', 'checklist', 'quorum', 'human']);
-const STEP_KEYS = new Set(['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', ...Object.values(TYPE_FIELD)]);
-const PHASE_KEYS = new Set(['id', 'title', 'description', 'steps']);
+const TYPE_FIELD = Object.freeze({ checklist: 'items', command: 'command', quorum: 'quorum', subprotocol: 'protocolId', decision: 'decision' });
+const ARTIFACT_TYPES = new Set(['freeform', 'checklist', 'quorum', 'human', 'decision']);
+const STEP_KEYS = new Set(['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', 'when', ...Object.values(TYPE_FIELD)]);
+const PHASE_KEYS = new Set(['id', 'title', 'description', 'when', 'steps']);
+const DECISION_KEYS = new Set(['question', 'decider', 'options']);
+const OPTION_KEYS = new Set(['id', 'label']);
+const WHEN_KEYS = new Set(['step', 'options']);
 const COMMAND_KEYS = new Set(['shell', 'project', 'worktree', 'timeoutMs']);
 const QUORUM_KEYS = new Set(['required', 'of']);
 const ITEM_KEYS = new Set(['id', 'text']);
@@ -59,6 +64,7 @@ export function validateProtocol(body, { protocols, selfId = null }) {
   } else {
     const phaseIds = new Set();
     const stepPhase = new Map(); // stepId → phase index
+    const stepPos = new Map(); // stepId → {pi, si}
     body.phases.forEach((ph, pi) => {
       const pp = `phases[${pi}]`;
       if (!isObj(ph)) { err(pp, 'FIELD_INVALID', 'must be an object'); return; }
@@ -72,6 +78,7 @@ export function validateProtocol(body, { protocols, selfId = null }) {
         id,
         title: text(ph.title, `${pp}.title`, { max: L.TITLE_MAX_CHARS, required: true }),
         description: text(ph.description, `${pp}.description`, { max: L.TEXT_MAX_CHARS, required: false }),
+        ...(ph.when !== undefined ? { when: validateWhen(ph.when, `${pp}.when`, err) } : {}),
         steps: [],
       };
       phases.push(phase);
@@ -84,12 +91,13 @@ export function validateProtocol(body, { protocols, selfId = null }) {
         const step = validateStep(s, sp, { text, slug, err, protocols, selfId });
         if (step.id !== null) {
           if (stepPhase.has(step.id)) err(`${sp}.id`, 'DUPLICATE_ID', `step id '${step.id}' is used twice in this protocol`);
-          else stepPhase.set(step.id, pi);
+          else { stepPhase.set(step.id, pi); stepPos.set(step.id, { pi, si }); }
         }
         phase.steps.push(step);
       });
     });
     checkDependencies(phases, stepPhase, err);
+    checkConditions(phases, stepPos, err);
   }
   if (errors.length === 0) checkSubprotocolCycles(phases, { protocols, selfId, err });
   if (errors.length > 0) {
@@ -109,6 +117,7 @@ function validateStep(s, sp, { text, slug, err, protocols, selfId }) {
     dependsOn: [],
     artifactsRequired: false,
   };
+  if (s.when !== undefined) step.when = validateWhen(s.when, `${sp}.when`, err);
   if (s.dependsOn !== undefined) {
     if (!Array.isArray(s.dependsOn) || s.dependsOn.some((d) => typeof d !== 'string')) err(`${sp}.dependsOn`, 'FIELD_INVALID', 'must be an array of step ids');
     else step.dependsOn = [...new Set(s.dependsOn)];
@@ -127,6 +136,7 @@ function validateStep(s, sp, { text, slug, err, protocols, selfId }) {
   if (type === 'checklist' && s.items !== undefined) step.items = validateItems(s.items, `${sp}.items`, { text, slug, err });
   if (type === 'command' && s.command !== undefined) step.command = validateCommand(s.command, `${sp}.command`, { text, err });
   if (type === 'quorum' && s.quorum !== undefined) step.quorum = validateQuorum(s.quorum, `${sp}.quorum`, err);
+  if (type === 'decision' && s.decision !== undefined) step.decision = validateDecision(s.decision, `${sp}.decision`, { text, slug, err });
   if (type === 'subprotocol' && s.protocolId !== undefined) {
     if (typeof s.protocolId !== 'string') err(`${sp}.protocolId`, 'FIELD_INVALID', 'must be a protocol id');
     else {
@@ -185,6 +195,70 @@ function validateQuorum(q, path, err) {
   return { required, of };
 }
 
+function validateDecision(dec, path, { text, slug, err }) {
+  const out = { question: '', decider: null, options: [] };
+  if (!isObj(dec)) { err(path, 'FIELD_INVALID', 'must be an object'); return out; }
+  for (const k of Object.keys(dec)) if (!DECISION_KEYS.has(k)) err(`${path}.${k}`, 'FIELD_INVALID', 'is not a known field');
+  out.question = text(dec.question, `${path}.question`, { max: L.TEXT_MAX_CHARS, required: true });
+  if (DECIDERS.includes(dec.decider)) out.decider = dec.decider;
+  else err(`${path}.decider`, 'FIELD_INVALID', `must be one of ${DECIDERS.join(', ')}`);
+  const opts = dec.options;
+  if (!Array.isArray(opts) || opts.length < 2 || opts.length > L.DECISION_OPTIONS_MAX) {
+    err(`${path}.options`, 'FIELD_INVALID', `must be an array of 2..${L.DECISION_OPTIONS_MAX} options`);
+    return out;
+  }
+  const ids = new Set();
+  out.options = opts.map((o, i) => {
+    const op = `${path}.options[${i}]`;
+    if (!isObj(o)) { err(op, 'FIELD_INVALID', 'must be an object'); return { id: null, label: '' }; }
+    for (const k of Object.keys(o)) if (!OPTION_KEYS.has(k)) err(`${op}.${k}`, 'FIELD_INVALID', 'is not a known field');
+    const id = slug(o.id, `${op}.id`);
+    if (id !== null) {
+      if (ids.has(id)) err(`${op}.id`, 'DUPLICATE_ID', `option id '${id}' is used twice in this step`);
+      ids.add(id);
+    }
+    return { id, label: text(o.label, `${op}.label`, { max: L.TITLE_MAX_CHARS, required: true }) };
+  });
+  return out;
+}
+
+// A condition {step, options}: the step or phase applies only when decision
+// `step` picked one of `options`. Stored with options deduplicated, author order kept.
+function validateWhen(w, path, err) {
+  if (!isObj(w)) { err(path, 'FIELD_INVALID', 'must be an object {step, options}'); return null; }
+  for (const k of Object.keys(w)) if (!WHEN_KEYS.has(k)) err(`${path}.${k}`, 'FIELD_INVALID', 'is not a known field');
+  let ok = true;
+  if (typeof w.step !== 'string' || w.step === '') { err(`${path}.step`, 'FIELD_INVALID', 'must be a decision step id'); ok = false; }
+  if (!Array.isArray(w.options) || w.options.length === 0 || w.options.some((o) => typeof o !== 'string')) {
+    err(`${path}.options`, 'FIELD_INVALID', 'must be a non-empty array of option ids');
+    ok = false;
+  }
+  return ok ? { step: w.step, options: [...new Set(w.options)] } : null;
+}
+
+// Every condition names an earlier decision step and options it has. A step's
+// decision sits in an earlier phase or earlier in its own phase; a phase's
+// decision sits in an earlier phase.
+function checkConditions(phases, stepPos, err) {
+  const check = (when, path, ok, what) => {
+    if (!when) return;
+    const pos = stepPos.get(when.step);
+    if (!pos) { err(path, 'CONDITION_UNKNOWN', `${what} is conditioned on unknown step '${when.step}'`); return; }
+    const target = phases[pos.pi].steps[pos.si];
+    if (target.type !== 'decision') { err(path, 'CONDITION_NOT_DECISION', `${what} is conditioned on '${when.step}', a ${target.type} step, not a decision`); return; }
+    if (!ok(pos)) { err(path, 'CONDITION_FORWARD', `${what} is conditioned on decision '${when.step}', which does not come before it`); return; }
+    const known = (target.decision?.options ?? []).map((o) => o.id);
+    const unknown = when.options.filter((o) => !known.includes(o));
+    if (unknown.length > 0) err(path, 'CONDITION_OPTION_UNKNOWN', `decision '${when.step}' has no option ${unknown.map((o) => `'${o}'`).join(', ')}; its options are ${known.join(', ')}`);
+  };
+  phases.forEach((ph, pi) => {
+    check(ph.when, `phases[${pi}].when`, (pos) => pos.pi < pi, `phase '${ph.id}'`);
+    ph.steps.forEach((s, si) => {
+      check(s.when, `phases[${pi}].steps[${si}].when`, (pos) => pos.pi < pi || (pos.pi === pi && pos.si < si), `step '${s.id}'`);
+    });
+  });
+}
+
 function checkDependencies(phases, stepPhase, err) {
   phases.forEach((ph, pi) => ph.steps.forEach((s, si) => {
     for (const d of s.dependsOn) {
@@ -194,9 +268,16 @@ function checkDependencies(phases, stepPhase, err) {
       else if (stepPhase.get(d) !== pi) err(path, 'DEPENDENCY_CROSS_PHASE', `step '${s.id}' depends on '${d}' in another phase; dependencies stay inside one phase`);
     }
   }));
-  // Cycle search per phase (depth-first, white/grey/black).
+  // Cycle search per phase (depth-first, white/grey/black). A condition on a
+  // decision in the same phase is an implicit dependency on that decision.
   phases.forEach((ph, pi) => {
-    const deps = new Map(ph.steps.filter((s) => s.id !== null).map((s) => [s.id, s.dependsOn.filter((d) => d !== s.id && stepPhase.get(d) === pi)]));
+    const edges = (s) => {
+      const out = s.dependsOn.filter((d) => d !== s.id && stepPhase.get(d) === pi);
+      const w = s.when?.step;
+      if (w !== undefined && w !== s.id && stepPhase.get(w) === pi && !out.includes(w)) out.push(w);
+      return out;
+    };
+    const deps = new Map(ph.steps.filter((s) => s.id !== null).map((s) => [s.id, edges(s)]));
     const state = new Map();
     const stack = [];
     const reported = new Set();

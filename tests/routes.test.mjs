@@ -166,6 +166,19 @@ test('every refusal code is driven through the HTTP API or POST /api/mcp, and ea
   await h.engine.startStep(runId, 's', actor(WORKER_A));
   viaHttp(await call('DELETE', `/runs/${h.engine.getRun(runId).steps.s.childRunId}`), 'CHILD_RUN');
 
+  // Decisions and conditions: a human-decided decision with one step per branch.
+  const dp = (await call('POST', '/protocols', protocolBody([phase('one', [
+    step('d', 'decision', { decision: { question: 'Which?', decider: 'human', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } }),
+    step('sa', 'human', { when: { step: 'd', options: ['a'] } }), step('sb', 'human', { when: { step: 'd', options: ['b'] } }),
+  ])]))).json.protocol;
+  const drun = (await call('POST', '/runs', { protocolId: dp.id })).json.run.id;
+  const dst = (stepId, verb) => `/runs/${drun}/steps/${stepId}/${verb}`;
+  viaHttp(await call('POST', dst('sa', 'signoff'), { proof: 'x' }), 'CONDITION_PENDING');
+  viaHttp(await call('POST', dst('d', 'signoff'), { proof: 'x', option: 'zzz' }), 'OPTION_UNKNOWN');
+  assert.equal((await call('POST', dst('d', 'signoff'), { proof: 'A it is', option: 'a' })).status, 200);
+  viaHttp(await call('POST', dst('sb', 'signoff'), { proof: 'x' }), 'STEP_SKIPPED');
+  viaHttp(await call('POST', dst('d', 'reopen'), { reason: 'x' }), 'DECISION_FINAL');
+
   // MCP-only refusals, through the same HTTP endpoint cc forwards to.
   await mcp('start_step', { runId, stepId: 'f' }, ANON, 'CALLER_ANONYMOUS');
   await mcp('claim_run', { runId }, WORKER_A, 'NOT_CONDUCTOR');

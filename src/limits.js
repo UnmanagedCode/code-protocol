@@ -48,6 +48,9 @@ export const PHASES_MAX = 50;
 export const STEPS_PER_PHASE_MAX = 100;
 export const ITEMS_MAX = 100;
 export const QUORUM_MAX = 50;
+// Options of one decision step. The page lays a decision's branches out as that
+// many columns from fixed class lookups (the CSP allows no inline style).
+export const DECISION_OPTIONS_MAX = 6;
 export const TITLE_MAX_CHARS = 200;
 export const TEXT_MAX_CHARS = 20000;
 

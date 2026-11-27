@@ -44,7 +44,7 @@ function buildHandlers(engine) {
       text: V.textStepResult,
     },
     submit_proof: {
-      run: async (a, actor) => step(await engine.submitProof(a.runId, a.stepId, { itemId: a.itemId, proof: a.proof, artifacts: a.artifacts, accept: a.accept }, actor)),
+      run: async (a, actor) => step(await engine.submitProof(a.runId, a.stepId, { itemId: a.itemId, option: a.option, proof: a.proof, artifacts: a.artifacts, accept: a.accept }, actor)),
       text: V.textStepResult,
     },
     review_proof: {
