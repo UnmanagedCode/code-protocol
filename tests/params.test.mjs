@@ -373,6 +373,15 @@ test('a diamond (two paths to one child) is checked and refused with the failing
   const counted = new Proxy(defs, {
     get: (t, k) => (k === leaf.id ? new Proxy(t[k], { get: (d, f) => { if (f === 'phases') leafWalks++; return d[f]; } }) : t[k]),
   });
-  checkParamTree(counted, root.id, { v: '9' });
+  const seen = new Set();
+  checkParamTree(counted, root.id, { v: '9' }, [], seen);
   assert.equal(leafWalks, 1, 'the shared leaf is walked once, not once per path');
+  assert.equal(seen.size, 4, 'root, left, right and the leaf are all walked: both siblings are visited');
+  // The second sibling alone is the invalid one: it is still refused.
+  const root2 = await h.engine.createProtocol(withParams([], one(
+    step('l', 'subprotocol', { protocolId: left.id, params: { k: '1' } }),
+    step('r', 'subprotocol', { protocolId: right.id, params: { k: 'x' } }),
+  ), { name: 'second-bad' }));
+  const e2 = await refused(h.engine.startRun({ protocolId: root2.id }, C), 'INVALID_ARGUMENT');
+  assert.deepEqual(e2.details.via, ['r', 'to-right']);
 });
