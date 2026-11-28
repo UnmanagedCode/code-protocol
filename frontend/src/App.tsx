@@ -21,7 +21,7 @@ export function App() {
           <Button type="button" variant={active === 'runs' ? 'secondary' : 'ghost'} size="sm" aria-current={active === 'runs' ? 'page' : undefined} onClick={() => go({ view: 'runs', status: 'active' })}>Runs</Button>
         </nav>
       </header>
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4">
         {route.view === 'protocols' && <ProtocolList />}
         {route.view === 'protocol' && <ProtocolEditor key={route.id} id={route.id} />}
         {route.view === 'runs' && <RunList status={route.status} />}

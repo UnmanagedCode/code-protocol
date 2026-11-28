@@ -12,6 +12,7 @@ import type { RunView } from '@/lib/types';
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { AssignConductor } from './AssignConductor';
 import { PhaseProgress } from './PhaseProgress';
+import { BoardLayout } from '@/components/BoardLayout';
 import { RunPhaseColumn } from './RunPhaseColumn';
 import { StepPanel } from './StepPanel';
 
@@ -36,7 +37,7 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
   if (!run) return res.error ? <ErrorNotice error={res.error} /> : <p className="text-sm text-muted-foreground">Loading…</p>;
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center gap-3">
           <Button type="button" variant="ghost" size="sm" onClick={() => go({ view: 'runs', status: 'active' })}>← Runs</Button>
@@ -51,14 +52,10 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
       </div>
       {res.error && <ErrorNotice error={res.error} />}
       <PhaseProgress phases={run.phases} />
-      <div className="flex flex-col items-start gap-4 lg:flex-row">
-        <div role="group" aria-label="Phases" className="flex w-full min-w-0 items-start gap-4 overflow-x-auto pb-2 lg:flex-1">
-          {run.phases.map((p, k) => <RunPhaseColumn key={p.id} run={run} k={k} selectedId={stepId} />)}
-        </div>
-        <aside aria-label="Step details" className="w-full min-w-0 shrink-0 rounded-lg lg:w-96 border bg-card p-4 text-card-foreground">
-          {stepId ? <StepPanel key={stepId} run={run} stepId={stepId} onChanged={res.reload} /> : <p className="text-sm text-muted-foreground">Select a step to see its proof and actions.</p>}
-        </aside>
-      </div>
+      <BoardLayout
+        board={run.phases.map((p, k) => <RunPhaseColumn key={p.id} run={run} k={k} selectedId={stepId} />)}
+        details={stepId ? <StepPanel key={stepId} run={run} stepId={stepId} onChanged={res.reload} /> : <p className="text-sm text-muted-foreground">Select a step to see its proof and actions.</p>}
+      />
     </div>
   );
 }

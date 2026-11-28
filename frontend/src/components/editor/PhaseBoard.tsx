@@ -4,7 +4,7 @@ import { addPhase, type Draft } from '@/lib/draft';
 import type { GroupedErrors } from '@/lib/validationErrors';
 import { PhaseColumn } from './PhaseColumn';
 
-/** Phases as columns in a row that scrolls on its own, so the page never does. */
+/** Phases as columns, plus the add-phase button; `BoardLayout` supplies the scrolling row. */
 export function PhaseBoard({ draft, selectedId, errors, onChange, onSelect }: {
   draft: Draft;
   selectedId: string | null;
@@ -13,13 +13,13 @@ export function PhaseBoard({ draft, selectedId, errors, onChange, onSelect }: {
   onSelect: (stepId: string) => void;
 }) {
   return (
-    <div role="group" aria-label="Phases" className="flex w-full min-w-0 items-start gap-4 overflow-x-auto pb-2 lg:flex-1">
+    <>
       {draft.phases.map((p, pi) => (
         <PhaseColumn key={`${pi}`} draft={draft} pi={pi} selectedId={selectedId} errors={errors} onChange={onChange} onSelect={onSelect} />
       ))}
       <div className="w-72 shrink-0">
         <Button type="button" variant="outline" className="w-full" onClick={() => onChange(addPhase(draft))}><PlusIcon />Add phase</Button>
       </div>
-    </div>
+    </>
   );
 }

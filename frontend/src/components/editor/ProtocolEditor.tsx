@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorNotice } from '@/components/ErrorNotice';
+import { BoardLayout } from '@/components/BoardLayout';
 import { Field } from '@/components/Field';
 import { useLiveEvents } from '@/hooks/useLiveEvents';
 import { useResource } from '@/hooks/useResource';
@@ -144,7 +145,7 @@ export function ProtocolEditor({ id }: { id: string }) {
   const selfId = isNew ? null : id;
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-end gap-3">
         <Button type="button" variant="ghost" size="sm" onClick={() => go({ view: 'protocols' })}>← Protocols</Button>
         <Field label="Name" htmlFor="protocol-name" className="min-w-56 flex-1">
@@ -180,16 +181,14 @@ export function ProtocolEditor({ id }: { id: string }) {
         </Alert>
       )}
 
-      <div className="flex flex-col items-start gap-4 lg:flex-row">
-        <PhaseBoard draft={draft} selectedId={selectedId} errors={errors} onChange={update} onSelect={setSelectedId} />
-        <aside aria-label="Step details" className="w-full min-w-0 shrink-0 rounded-lg lg:w-96 border bg-card p-4 text-card-foreground">
-          {where ? (
-            <StepForm draft={draft} pi={where.pi} si={where.si} errors={errors} selfId={selfId} onChange={update} />
-          ) : (
-            <p className="text-sm text-muted-foreground">Select a step to edit it.</p>
-          )}
-        </aside>
-      </div>
+      <BoardLayout
+        board={<PhaseBoard draft={draft} selectedId={selectedId} errors={errors} onChange={update} onSelect={setSelectedId} />}
+        details={where ? (
+          <StepForm draft={draft} pi={where.pi} si={where.si} errors={errors} selfId={selfId} onChange={update} />
+        ) : (
+          <p className="text-sm text-muted-foreground">Select a step to edit it.</p>
+        )}
+      />
 
       <ConfirmDialog open={confirm === 'reload'} title="Discard your edits?" confirmLabel="Discard and reload" destructive onConfirm={() => void discardAndReload()} onCancel={() => setConfirm(null)}>
         Your edits are replaced by the server copy.
