@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROTOCOL_ID_RE, RUN_ID_RE } from './ids.js';
+import { migrateProtocol, migrateRun } from './migrate.js';
 import { appendTrail, dropOutputTails } from './trail.js';
 
 // File store under the plugin data dir:
@@ -70,6 +71,12 @@ export function createStore({ dataDir, now = Date.now }) {
     }
   }
 
+  // Upgrades stored records in place and rewrites only those that changed.
+  function migrateRecords() {
+    for (const p of protocols.values()) if (migrateProtocol(p)) atomicWrite(recordFile(protocolsDir, PROTOCOL_ID_RE, p.id), `${JSON.stringify(p, null, 2)}\n`);
+    for (const r of runs.values()) if (migrateRun(r)) putRun(r);
+  }
+
   function putRun(run) {
     atomicWrite(recordFile(runsDir, RUN_ID_RE, run.id), `${JSON.stringify(run, null, 2)}\n`);
     runs.set(run.id, run);
@@ -85,6 +92,7 @@ export function createStore({ dataDir, now = Date.now }) {
         outbox = readJson(outboxFile);
         if (!Array.isArray(outbox?.messages)) throw new Error(`code-protocol: cannot load ${outboxFile}: no messages array`);
       }
+      migrateRecords();
       recoverInterruptedChecks();
     },
     // Reads return the live in-memory record: callers clone before mutating.

@@ -16,7 +16,7 @@ import { COL_SPAN, COL_START, GRID_COLS, MAX_COLUMNS } from '../frontend/src/com
 // build must pass validateProtocol.
 
 const OTHER = 'p-0123456789';
-const validate = (body) => validateProtocol(body, { protocols: new Map([[OTHER, { phases: [] }]]), selfId: null });
+const validate = (body) => validateProtocol(body, { protocols: new Map([[OTHER, { params: [], phases: [] }]]), selfId: null });
 
 // A one-step protocol of `type`, built with the minimum the type's field needs to be valid.
 function oneStep(type, artifactsRequired) {

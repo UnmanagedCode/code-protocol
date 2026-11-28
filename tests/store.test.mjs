@@ -84,7 +84,7 @@ test('a record id that is not a server-generated id is unknown, never a path', a
   assert.throws(() => h.engine.getRun('../x'), (e) => e.code === 'RUN_UNKNOWN');
 });
 
-test('a protocol and run stored before decisions and conditions existed load, view and complete as they are; loading rewrites neither file', async () => {
+test('a protocol and run stored before decisions and conditions existed load, view and complete as they are; loading only adds the run-parameter fields', async () => {
   const dataDir = await freshDataDir();
   const at = '2026-01-01T00:00:00.000Z';
   const phases = [{ id: 'one', title: 'One', description: '', steps: [
@@ -105,11 +105,11 @@ test('a protocol and run stored before decisions and conditions existed load, vi
   fs.mkdirSync(path.dirname(rFile), { recursive: true });
   fs.writeFileSync(pFile, JSON.stringify(protocol, null, 2));
   fs.writeFileSync(rFile, JSON.stringify(run, null, 2));
-  const pBytes = fs.readFileSync(pFile);
-  const rBytes = fs.readFileSync(rFile);
 
   const h = await makeEngine({ dataDir });
-  assert.ok(fs.readFileSync(pFile).equals(pBytes) && fs.readFileSync(rFile).equals(rBytes), 'loading rewrote nothing');
+  const migrated = { ...protocol, params: [] };
+  assert.deepEqual(JSON.parse(fs.readFileSync(pFile, 'utf8')), migrated, 'the protocol file gained only params');
+  assert.deepEqual(JSON.parse(fs.readFileSync(rFile, 'utf8')), { ...run, params: {}, definitions: { [protocol.id]: { ...run.definitions[protocol.id], params: [] } } }, 'the run file gained only params');
   const v = runView(h.engine, h.engine.getRun(run.id));
   assert.deepEqual(v.phases[0].steps.map((s) => [s.status, s.when, s.condition]), [['open', null, null], ['open', null, null]]);
   assert.deepEqual([v.phases[0].when, v.phases[0].condition], [null, null]);
@@ -118,5 +118,5 @@ test('a protocol and run stored before decisions and conditions existed load, vi
   await h.engine.submitProof(run.id, 'b', { proof: 'b', accept: true }, C);
   assert.equal(h.engine.getRun(run.id).status, 'done');
   assert.equal('option' in h.engine.getRun(run.id).steps.a.signoff, false, 'non-decision submissions carry no option');
-  assert.deepEqual(h.engine.getProtocol(protocol.id), protocol);
+  assert.deepEqual(h.engine.getProtocol(protocol.id), migrated);
 });

@@ -20,7 +20,7 @@ function buildHandlers(engine) {
       text: V.textProtocol,
     },
     start_run: {
-      run: async (a, actor) => runView(await engine.startRun({ protocolId: a.protocolId, title: a.title, project: a.project, worktree: a.worktree }, actor)),
+      run: async (a, actor) => runView(await engine.startRun({ protocolId: a.protocolId, title: a.title, project: a.project, worktree: a.worktree, params: a.params }, actor)),
       text: V.textRun,
     },
     list_runs: {

@@ -2,7 +2,8 @@ import { CodedError } from './errors.js';
 import * as L from './limits.js';
 
 // Command checks. The command text and timeout come only from the run's
-// snapshotted step definition: no tool or route accepts a command.
+// snapshotted step definition: no tool or route accepts a command. Run
+// parameters reach it only as `env` (data), never inside the shell text.
 
 // Target: the step's own project (worktree only if it names one), else the run's
 // current project/worktree — which PATCH /api/runs/:id can change.
@@ -25,11 +26,12 @@ function tail(text) {
 // Runs the command through cc exec and resolves the finished part of a
 // CheckResult: {status, exitCode, code, error, durationMs, stdoutTail, stderrTail,
 // stdoutBytes, stderrBytes, truncated}. Never throws.
-export async function executeCheck(cc, { shell, target, timeoutMs }) {
+export async function executeCheck(cc, { shell, target, timeoutMs, env = {} }) {
   const body = {
     project: target.project,
     ...(target.worktree ? { worktree: target.worktree } : {}),
     shell,
+    ...(Object.keys(env).length > 0 ? { env } : {}),
     timeoutMs,
     maxOutputBytes: L.COMMAND_MAX_OUTPUT_BYTES,
   };

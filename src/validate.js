@@ -1,6 +1,7 @@
 import { CodedError } from './errors.js';
 import { SLUG_RE } from './ids.js';
 import * as L from './limits.js';
+import { compilePattern, envName, mapPhaseTemplates, mapStepTemplates, placeholdersIn } from './params.js';
 
 export const STEP_TYPES = Object.freeze(['freeform', 'checklist', 'human', 'command', 'quorum', 'subprotocol', 'decision']);
 // Who records a decision step's choice: a human in the page, or a worker over MCP.
@@ -8,7 +9,7 @@ export const DECIDERS = Object.freeze(['human', 'worker']);
 // The field each type requires; refused on every other type.
 const TYPE_FIELD = Object.freeze({ checklist: 'items', command: 'command', quorum: 'quorum', subprotocol: 'protocolId', decision: 'decision' });
 const ARTIFACT_TYPES = new Set(['freeform', 'checklist', 'quorum', 'human', 'decision']);
-const STEP_KEYS = new Set(['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', 'when', ...Object.values(TYPE_FIELD)]);
+const STEP_KEYS = new Set(['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', 'when', 'params', ...Object.values(TYPE_FIELD)]);
 const PHASE_KEYS = new Set(['id', 'title', 'description', 'when', 'steps']);
 const DECISION_KEYS = new Set(['question', 'decider', 'options']);
 const OPTION_KEYS = new Set(['id', 'label']);
@@ -16,6 +17,7 @@ const WHEN_KEYS = new Set(['step', 'options']);
 const COMMAND_KEYS = new Set(['shell', 'project', 'worktree', 'timeoutMs']);
 const QUORUM_KEYS = new Set(['required', 'of']);
 const ITEM_KEYS = new Set(['id', 'text']);
+const PARAM_KEYS = new Set(['id', 'label', 'pattern']);
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v) => Number.isInteger(v);
@@ -27,7 +29,7 @@ export function subprotocolRefs(phases) {
   return refs;
 }
 
-// Validates a protocol body {name, description?, phases} and returns its
+// Validates a protocol body {name, description?, params?, phases} and returns its
 // normalized form. `protocols` is the store's id → protocol map; `selfId` the id
 // being updated (null on create), whose stored phases the candidate replaces when
 // looking for sub-protocol cycles. Throws DEFINITION_INVALID with every error.
@@ -55,6 +57,9 @@ export function validateProtocol(body, { protocols, selfId = null }) {
   if (!isObj(body)) throw new CodedError('DEFINITION_INVALID', 'a protocol definition must be an object', { errors: [{ path: '', code: 'FIELD_INVALID', message: 'must be an object' }] });
   const name = text(body.name, 'name', { max: L.TITLE_MAX_CHARS, required: true });
   const description = text(body.description, 'description', { max: L.TEXT_MAX_CHARS, required: false });
+
+  const params = validateParams(body.params, { text, slug, err });
+  const declared = new Set(params.map((p) => p.id).filter((id) => id !== null));
 
   const phases = [];
   if (!Array.isArray(body.phases) || body.phases.length === 0) {
@@ -104,12 +109,14 @@ export function validateProtocol(body, { protocols, selfId = null }) {
     });
     checkDependencies(phases, stepPhase, paths, err);
     checkConditions(phases, stepPos, paths, err);
+    checkTemplates(phases, paths, declared, err);
+    checkSubprotocolParams(phases, paths, { protocols, selfId, err });
   }
   if (errors.length === 0) checkSubprotocolCycles(phases, { protocols, selfId, err });
   if (errors.length > 0) {
     throw new CodedError('DEFINITION_INVALID', `the protocol definition is invalid: ${errors[0].path} ${errors[0].message}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ''}`, { errors });
   }
-  return { name, description, phases };
+  return { name, description, params, phases };
 }
 
 function validateStep(s, sp, { text, slug, err, protocols, selfId }) {
@@ -150,7 +157,51 @@ function validateStep(s, sp, { text, slug, err, protocols, selfId }) {
       step.protocolId = s.protocolId;
     }
   }
+  if (type === 'subprotocol') step.params = s.params === undefined ? {} : validateStepParams(s.params, `${sp}.params`, err);
+  else if (s.params !== undefined && type !== null) err(`${sp}.params`, 'TYPE_FIELD_MISMATCH', `belongs to subprotocol steps, not ${type}`);
   return step;
+}
+
+// The protocol's parameter declarations [{id, label, pattern}].
+function validateParams(raw, { text, slug, err }) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) { err('params', 'FIELD_INVALID', 'must be an array'); return []; }
+  if (raw.length > L.PARAMS_MAX) { err('params', 'FIELD_INVALID', `must have at most ${L.PARAMS_MAX} params`); return []; }
+  const ids = new Set();
+  return raw.map((p, i) => {
+    const pp = `params[${i}]`;
+    if (!isObj(p)) { err(pp, 'FIELD_INVALID', 'must be an object'); return { id: null, label: '', pattern: '' }; }
+    for (const k of Object.keys(p)) if (!PARAM_KEYS.has(k)) err(`${pp}.${k}`, 'FIELD_INVALID', 'is not a known field');
+    const id = slug(p.id, `${pp}.id`);
+    if (id !== null) {
+      if (ids.has(id)) err(`${pp}.id`, 'DUPLICATE_ID', `param id '${id}' is used twice`);
+      ids.add(id);
+    }
+    const label = text(p.label, `${pp}.label`, { max: L.TITLE_MAX_CHARS, required: true });
+    let pattern = '';
+    if (typeof p.pattern !== 'string' || p.pattern === '') err(`${pp}.pattern`, 'FIELD_INVALID', 'is required (non-empty string)');
+    else if (p.pattern.length > L.PARAM_PATTERN_MAX_CHARS) err(`${pp}.pattern`, 'FIELD_INVALID', `must be at most ${L.PARAM_PATTERN_MAX_CHARS} characters`);
+    else {
+      pattern = p.pattern;
+      try { compilePattern(pattern); } catch (e) { err(`${pp}.pattern`, 'FIELD_INVALID', `is not a valid regular expression: ${e.message}`); }
+    }
+    return { id, label, pattern };
+  });
+}
+
+// A sub-protocol step's mapping {childParamId: literal or template}.
+function validateStepParams(raw, path, err) {
+  if (!isObj(raw)) { err(path, 'FIELD_INVALID', 'must be an object {paramId: value}'); return {}; }
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!SLUG_RE.test(k)) { err(`${path}.${k}`, 'FIELD_INVALID', `the key must match ${SLUG_RE}`); continue; }
+    if (typeof v !== 'string' || v.includes('\0') || v.length > L.PARAM_VALUE_MAX_CHARS) {
+      err(`${path}.${k}`, 'FIELD_INVALID', `must be a string of at most ${L.PARAM_VALUE_MAX_CHARS} characters without NUL`);
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
 }
 
 function validateItems(items, path, { text, slug, err }) {
@@ -263,6 +314,49 @@ function checkConditions(phases, stepPos, paths, err) {
       check(s.when, `${paths[pi].steps[si]}.when`, (pos) => pos.pi < pi || (pos.pi === pi && pos.si < si), `step '${s.id}'`);
     });
   });
+}
+
+// Placeholders in the template fields (src/params.js) and in sub-protocol
+// mappings must name a declared param; none may appear in a command's shell.
+function checkTemplates(phases, paths, declared, err) {
+  const checker = (base) => (t, rel) => {
+    for (const id of placeholdersIn(t)) {
+      if (!declared.has(id)) err(`${base}.${rel}`, 'PARAM_UNDECLARED', `placeholder {{${id}}} names no declared param`);
+    }
+    return t;
+  };
+  phases.forEach((ph, pi) => {
+    mapPhaseTemplates(ph, checker(paths[pi].phase));
+    ph.steps.forEach((s, si) => {
+      const sp = paths[pi].steps[si];
+      mapStepTemplates(s, checker(sp));
+      if (s.type === 'command') {
+        for (const id of placeholdersIn(s.command?.shell ?? '')) {
+          err(`${sp}.command.shell`, 'PARAM_IN_SHELL', `a command's shell takes no placeholders: use "$${envName(id)}" instead of {{${id}}}`);
+        }
+      }
+      for (const [k, v] of Object.entries(s.params ?? {})) checker(`${sp}.params`)(v, k);
+    });
+  });
+}
+
+// A sub-protocol step's mapping fits the child's declaration where that can be
+// known now: keys, completeness, and literal values. Templated values are
+// checked when a run starts (checkParamTree).
+function checkSubprotocolParams(phases, paths, { protocols, selfId, err }) {
+  phases.forEach((ph, pi) => ph.steps.forEach((s, si) => {
+    if (s.type !== 'subprotocol' || s.protocolId === selfId || !protocols.has(s.protocolId)) return;
+    const sp = `${paths[pi].steps[si]}.params`;
+    const decls = protocols.get(s.protocolId).params;
+    const byId = new Map(decls.map((d) => [d.id, d]));
+    for (const [k, v] of Object.entries(s.params)) {
+      const d = byId.get(k);
+      if (!d) err(`${sp}.${k}`, 'SUBPROTOCOL_PARAM_INVALID', `protocol '${s.protocolId}' declares no param '${k}'`);
+      else if (placeholdersIn(v).length === 0 && !compilePattern(d.pattern).test(v)) err(`${sp}.${k}`, 'SUBPROTOCOL_PARAM_INVALID', `does not match the pattern ${d.pattern} of param '${k}'`);
+    }
+    const missing = decls.filter((d) => !Object.hasOwn(s.params, d.id)).map((d) => d.id);
+    if (missing.length > 0) err(sp, 'SUBPROTOCOL_PARAM_INVALID', `protocol '${s.protocolId}' needs ${missing.map((m) => `'${m}'`).join(', ')} mapped`);
+  }));
 }
 
 function checkDependencies(phases, stepPhase, paths, err) {
