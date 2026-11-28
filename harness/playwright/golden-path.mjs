@@ -141,13 +141,14 @@ async function assertBoardPinned(page, label, { panelBelow = false, pinned = tru
 }
 
 // The list views are flex items of <main> (a flex column): without `w-full`, their auto margins shrink them to
-// fit-content. Pins: the list root is <main>'s content width capped at max-w-4xl (896 px), horizontally centred.
+// fit-content (called on the empty lists, whose fit-content width is far below the cap; long names would hide it). Pins: the list root is <main>'s content width capped at max-w-4xl (896 px), horizontally centred.
 async function assertListRoot(page, label) {
   const m = await page.evaluate(() => {
     const main = document.querySelector('main');
     const root = main.firstElementChild.getBoundingClientRect();
+    // The content box: clientLeft/clientWidth exclude the border and the vertical scrollbar.
     const mr = main.getBoundingClientRect(), cs = getComputedStyle(main);
-    const left = mr.left + parseFloat(cs.paddingLeft), right = mr.right - parseFloat(cs.paddingRight);
+    const left = mr.left + main.clientLeft + parseFloat(cs.paddingLeft), right = mr.left + main.clientLeft + main.clientWidth - parseFloat(cs.paddingRight);
     return { w: root.width, expected: Math.min(right - left, 896), leftGap: root.left - left, rightGap: right - root.right };
   });
   assert.ok(Math.abs(m.w - m.expected) <= 1, `${label}: the list root is ${m.w} px wide, expected ${m.expected}`);
@@ -248,6 +249,7 @@ async function main() {
     page.on('response', (r) => { rootFiles[new URL(r.url()).pathname] = { status: r.status(), type: r.headers()['content-type'] ?? '' }; });
     await page.goto(`${PAGE}/`);
     await page.getByText('No protocols yet.').waitFor();
+    await assertListRoot(page, 'empty protocol list');
     assert.equal(await page.title(), 'Code Protocol');
     assert.equal(await page.locator('h1').count(), 1);
     assert.equal(await page.locator('h1').innerText(), 'Code Protocol');
@@ -338,6 +340,8 @@ async function main() {
 
     // 5. Start a run, choosing the fake conductor
     await page.getByRole('button', { name: 'Runs', exact: true }).click();
+    await page.getByText('No runs.').waitFor();
+    await assertListRoot(page, 'empty run list');
     await page.getByRole('button', { name: 'Start run' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel('Protocol').selectOption(protocolId);
