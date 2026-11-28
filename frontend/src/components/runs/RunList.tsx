@@ -18,7 +18,7 @@ export function RunList({ status }: { status: RunStatusFilter }) {
   useLiveEvents((e) => { if (e.type === 'run') void res.reload(); });
   const runs = res.data?.runs;
   return (
-    <div className="mx-auto grid max-w-4xl gap-4">
+    <div className="mx-auto grid w-full max-w-4xl gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold">Runs</h2>
         <div className="flex items-center gap-2">

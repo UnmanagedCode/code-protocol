@@ -12,7 +12,7 @@ export function ProtocolList() {
   useLiveEvents((e) => { if (e.type === 'protocol') void res.reload(); });
   const rows = res.data?.protocols;
   return (
-    <div className="mx-auto grid max-w-4xl gap-4">
+    <div className="mx-auto grid w-full max-w-4xl gap-4">
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold">Protocols</h2>
         <Button type="button" onClick={() => go({ view: 'protocol', id: 'new' })}>New protocol</Button>

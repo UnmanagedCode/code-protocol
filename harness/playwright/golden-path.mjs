@@ -140,6 +140,20 @@ async function assertBoardPinned(page, label, { panelBelow = false, pinned = tru
   return m;
 }
 
+// The list views are flex items of <main> (a flex column): without `w-full`, their auto margins shrink them to
+// fit-content. Pins: the list root is <main>'s content width capped at max-w-4xl (896 px), horizontally centred.
+async function assertListRoot(page, label) {
+  const m = await page.evaluate(() => {
+    const main = document.querySelector('main');
+    const root = main.firstElementChild.getBoundingClientRect();
+    const mr = main.getBoundingClientRect(), cs = getComputedStyle(main);
+    const left = mr.left + parseFloat(cs.paddingLeft), right = mr.right - parseFloat(cs.paddingRight);
+    return { w: root.width, expected: Math.min(right - left, 896), leftGap: root.left - left, rightGap: right - root.right };
+  });
+  assert.ok(Math.abs(m.w - m.expected) <= 1, `${label}: the list root is ${m.w} px wide, expected ${m.expected}`);
+  assert.ok(Math.abs(m.leftGap - m.rightGap) <= 1, `${label}: the list root is centred (${m.leftGap} vs ${m.rightGap})`);
+}
+
 // Arrow curves stay inside their column's gutter, however many overlap.
 async function assertArrowsInGutter(page, label) {
   const bad = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].filter((p) => {
@@ -437,6 +451,8 @@ async function main() {
     const stressId = stress.json.protocol.id;
 
     await page.goto(`${PAGE}/?view=protocols`);
+    await page.locator('[data-protocol-id]').first().waitFor();
+    await assertListRoot(page, 'protocol list');
     await page.locator(`[data-protocol-id="${stressId}"]`).waitFor();
     await assertNoOverflow(page, 'protocol list with a 3000-char description');
     const newBtn = await page.getByRole('button', { name: 'New protocol' }).boundingBox();
@@ -501,6 +517,7 @@ async function main() {
     // The run list shows the run with its progress.
     await page.goto(`${PAGE}/?view=runs&status=active`);
     await page.locator(`[data-run-id="${runId}"]`).waitFor();
+    await assertListRoot(page, 'run list');
     await shot(page, '17-run-list');
     await g.assertClean('run list');
 
