@@ -726,6 +726,58 @@ async function main() {
     }
     await page.setViewportSize(DESKTOP);
     await g.assertClean('board pinned');
+
+    // 27. Run parameters: declare one in the editor, start a run from the dialog (a refused value, then a valid one),
+    // see the parameters and the substituted step title in the run
+    await page.goto(`${PAGE}/?view=protocol&id=new`);
+    await page.getByLabel('Name', { exact: true }).fill('Fix ticket');
+    await page.getByRole('button', { name: 'Add parameter' }).click();
+    await page.getByLabel('Parameter 1 id').fill('ticket');
+    await page.getByLabel('Parameter 1 label').fill('Ticket');
+    await page.getByLabel('Parameter 1 pattern').fill('[A-Z]+-[0-9]+');
+    await editStep(page, phaseAt(page, 0).locator('[data-step-id]').nth(0), { title: 'Fix {{ticket}}', id: 'fix' });
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByText('rev 1').waitFor();
+    const paramProto = new URL(page.url()).searchParams.get('id');
+    await assertNoOverflow(page, 'editor with parameters');
+    await shot(page, '27-editor-params');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await shot(page, '27-editor-params-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    // Invariant: the Parameters section (with a row) leaves the board pinned to the pane bottom.
+    await openEditor(shortProto.id);
+    await page.getByRole('button', { name: 'Add parameter' }).click();
+    await assertBoardPinned(page, 'editor with a parameter row');
+    await shot(page, '28-editor-params-pinned');
+
+    await page.goto(`${PAGE}/?view=runs&status=active`);
+    await page.getByRole('button', { name: 'Start run' }).click();
+    const startDialog = page.getByRole('dialog');
+    await startDialog.getByLabel('Protocol').selectOption(paramProto);
+    await startDialog.getByLabel('Ticket (ticket)').fill('nope');
+    const refusedDone = g.expectFailure({ method: 'POST', path: `${PLUGIN_PATH}/api/runs`, status: 400 }); // the refusal this step provokes
+    await startDialog.getByRole('button', { name: 'Start run' }).click();
+    await startDialog.getByText("param 'ticket' does not match its pattern", { exact: false }).first().waitFor();
+    refusedDone();
+    assert.ok(await startDialog.getByLabel('Ticket (ticket)').locator('xpath=..').innerText().then((t) => /does not match its pattern/.test(t)), 'the refusal shows at its field');
+    await shot(page, '29-start-run-param-refused');
+    await startDialog.getByLabel('Ticket (ticket)').fill('AB-12');
+    await startDialog.getByRole('button', { name: 'Start run' }).click();
+    await page.getByRole('heading', { name: 'Fix ticket' }).waitFor();
+    const paramsList = page.getByRole('term').filter({ hasText: 'Ticket' });
+    await paramsList.waitFor();
+    assert.match(await page.locator('dl[aria-label="Parameters"]').innerText(), /AB-12/);
+    assert.match(await card(page, 'fix').innerText(), /Fix AB-12/, 'the step title shows the value');
+    await assertNoOverflow(page, 'run with parameters');
+    await shot(page, '30-run-params');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    await shot(page, '30-run-params-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await g.assertClean('run parameters');
   }, { headless: true, viewport: DESKTOP });
 }
 

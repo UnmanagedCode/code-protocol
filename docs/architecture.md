@@ -14,6 +14,8 @@ The contracts are in [protocol.md](protocol.md) and the behaviour in [features.m
 | `src/mutex.js` | `withLock(key, fn)`: a per-key promise chain. |
 | `src/store.js` | The file store: in-memory maps loaded at start, plus atomic single-file writes. |
 | `src/validate.js` | `validateProtocol`: shape, ids, decisions, dependencies, conditions (`checkConditions`), cycles (same-phase conditions included), sub-protocol references and cycles. `STEP_TYPES`, `DECIDERS`. |
+| `src/params.js` | Run-parameter rules shared by validate, views and engine: `PLACEHOLDER_RE`-based `placeholdersIn` / `substitute`, the template-field walkers `mapStepTemplates` / `mapPhaseTemplates`, `compilePattern`, `checkParams`, `resolveChildParams`, `checkParamTree`, `envName` / `paramEnv`. |
+| `src/migrate.js` | One-shot, idempotent upgrades of stored protocols and runs (`migrateProtocol`, `migrateRun`), called by `store.load`. |
 | `src/identity.js` | `actorFromCaller`, `HUMAN`, `PLUGIN`, `requireSession`, `requireConductor`, `isAssigned`. |
 | `src/gating.js` | Pure rules over a run: `conditionOf` / `phaseConditionOf` (a condition resolved to `active`/`pending`/`skipped` with its root decision and option), `isSkipped`, `isSettled` (done or skipped), `phaseLocked`, `depsDone`, `phaseStatus`, `runDone`, `viewStatus`, `dependentsClosure`, `progress`, `quorumTally`. `conditionOf`, `phaseConditionOf`, `isSkipped`, `isSettled`, `phaseLocked`, `pendingDeps`, `depsDone`, `phaseStatus` and `viewStatus` take an optional `stepIndex`, so a view builds it once; `runDone`, `dependentsClosure` and `progress` build their own. |
 | `src/engine.js` | Every operation, the transaction, `settle`, the reopen cascade and the command-check lifecycle. Emits `change` events. |
@@ -51,7 +53,8 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 ```js
 { id, title, protocolId, protocolName,
   definition: { revision, phases },               // root snapshot
-  definitions: { [protocolId]: { name, revision, phases } },  // every protocol reachable through subprotocol steps, root included
+  params: { [paramId]: value },                    // validated at start, immutable, declaration order
+  definitions: { [protocolId]: { name, revision, params, phases } },  // every protocol reachable through subprotocol steps, root included
   status: "active"|"done", completedAt, conductorSessionId /* root only; null on child runs */,
   project, worktree, parent: {runId, stepId}|null, createdAt, createdBy: Actor,
   steps: { [stepId]: { status, submission, signoff, lastCleared /* one full cleared copy */, trail, trailDropped? /* entries trimmed by appendTrail */,
@@ -63,6 +66,15 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 - A decision's choice is `submission.option`, carried into `signoff` by `complete` and into `lastCleared` on a rejection. Every other submission has no `option` key (`makeSubmission`). A decision step's initial state is the plain one (no type field).
 - Protocols and runs stored without `when`, `decision` or `option` are exactly the unconditional shape: they load and run unchanged, with no migration (`tests/store.test.mjs`).
 - A child run copies its parent's `definitions` and takes its own `definition` from them. The protocol store is never read again for a running tree.
+- `params` holds only declared ids. The run's snapshot and trail keep raw `{{id}}` templates; `views.js` substitutes at read time.
+
+### Migrations
+
+`store.load` runs `migrateProtocol` / `migrateRun` (`src/migrate.js`) on every record before `recoverInterruptedChecks`, and writes only the records that changed.
+
+- Protocols: `params` → `[]`; every subprotocol step without `params` → `{}`.
+- Runs: `params` → `{}`; every `definitions[*]` without `params` → `[]`; every subprotocol step in `definitions[*].phases` and `definition.phases` without `params` → `{}`.
+- Idempotent (a second load changes nothing) and add-only. Application code assumes the migrated shape (`tests/store.test.mjs`).
 
 ### Outbox message
 
@@ -148,5 +160,6 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 - `tests/mcp.test.mjs` validates every json reply against the tool's manifest `outputSchema`, using `tests/_jsonSchemaSubset.mjs`, a port of cc's `src/mcp/jsonSchemaSubset.ts`.
 - `tests/decision.test.mjs` covers decisions and conditions end to end: both deciders, pending and skipped refusals, finality and cascades (child runs included), phase and nested conditions, cross-phase branches, sub-protocol and quorum steps on branches, progress counts.
 - `tests/routes.test.mjs` parses the status table in `docs/protocol.md`, requires it to equal `HTTP_STATUS`, and drives every code through HTTP or `POST /api/mcp`.
-- `tests/limits.test.mjs` pins that the worst-case submission body (every char JSON-escaped to 6 bytes) fits `HTTP_BODY_MAX_BYTES`.
+- `tests/limits.test.mjs` pins that the worst-case submission body (every char JSON-escaped to 6 bytes) fits `HTTP_BODY_MAX_BYTES`, and that the worst-case param prelude fits Linux `MAX_ARG_STRLEN`.
+- `tests/params.test.mjs` covers run parameters. Its shell-safety tests: one asserts the exec body's `shell` is the definition's byte for byte with a hostile value only under `env`; the other makes the fake exec handler run `sh -c body.shell` with `{...process.env, ...body.env}` in a temp dir and checks the value arrived as data (the file holds it exactly, no injected file exists).
 - `tests/manifest.test.mjs` re-checks the manifest against cc's flat input-schema subset (`checkSchemaSubset` in cc's `src/plugins/manifest.ts`) and pins `CHECK_WAIT_MS` < `mcp.timeoutMs` ≤ cc's `MCP_TIMEOUT_CAP`.

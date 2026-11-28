@@ -27,7 +27,7 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
 |---|---|---|---|
 | `list_protocols` | all | — | `{protocols:[ProtocolSummary]}` |
 | `describe_protocol` | all | `protocolId` | `{protocol: Protocol}` |
-| `start_run` | conductor | `protocolId`, `title?`, `project?`, `worktree?` | `{run: RunView}` |
+| `start_run` | conductor | `protocolId`, `title?`, `project?`, `worktree?`, `params?` (`{<paramId>: value}`, see Run parameters) | `{run: RunView}` |
 | `list_runs` | all | `status?` `active`\|`done`\|`all` (default `active`) | `{runs:[RunBrief]}` |
 | `get_run` | all | `runId`, `stepId?` | `{run: RunView}`; with `stepId`: `{run: RunBrief, step: StepDetail}` |
 | `claim_run` | conductor | `runId`, `force?` | `{run: RunView}` |
@@ -40,12 +40,13 @@ Endpoint: `POST /api/mcp`. cc's proxy strips `/plugins/code-protocol`, and the e
 
 - The tool descriptions, input schemas and output schemas live in `conductor.plugin.json`. Every tool is typed, so it is available in json format.
 - **text format** (the default) answers `{text}`:
-  - list tools: one line per row;
+  - list tools: one line per row; `list_protocols` ends a protocol's line with ` · params: <id>, …` when it declares any;
   - `get_run`: a header, then `## <phase> [status]` and one `[status] <stepId> — <title> (<type>)` line per step, with hints. Proof previews are cut to `TEXT_PROOF_PREVIEW_CHARS`. Step counts read `<done>/<steps> steps[ · <n> skipped]` (in the header, in `list_runs` lines and in mutation lines). Condition and decision hints:
     - skipped: `  not applicable: <decision title> chose <option label>`;
     - pending: `  waiting on decision <decisionId>`;
     - decision: `  decision (<decider>): options <id>=<label>, …; chosen: <id|none>`, plus `  proposed: <id>` while a submission is pending;
-  - `describe_protocol`: a conditional step adds `when <decision> ∈ {<options>}` to its detail, a conditional phase adds it to its `## <n>. <title> [<id>]` line, and a decision adds `decides (<decider>): <question preview> — <id>: <label> | …`;
+  - `describe_protocol`: a conditional step adds `when <decision> ∈ {<options>}` to its detail, a conditional phase adds it to its `## <n>. <title> [<id>]` line, a decision adds `decides (<decider>): <question preview> — <id>: <label> | …`, and a sub-protocol step adds `sub-protocol <protocolId>[ with <k>=<value>, …]`. When the protocol declares params, a `params:` block follows the description, one line per param: `  <id> — <label> (pattern <pattern>)`. Placeholders stay raw;
+  - `get_run` (and `start_run`, `claim_run`): after the header, when the run has params, one line `params: <id>=<JSON string>, …`;
   - `get_run` with `stepId`: the current pending proof, the sign-off, the step's last cleared proof and each checklist item's current and last cleared proof, all printed in full; then hints (without repeating the pending proof) and the trail (entries carry summaries, see below);
   - step mutations: `step <id>: <status>[ · check <check status>[ (exit <n>|<code>)]][ · child run <runId>][ · chose <option>] · run <run status> (<done>/<total> steps[ · <n> skipped])`. The check part appears on command steps that have a check, the child-run part on sub-protocol steps that have started one, and the chose part on a done decision;
   - a trail entry whose submission carries an option adds `    option: <id>`;
@@ -62,9 +63,9 @@ Each operation refuses at the first failing check, in this order (`INVALID_ARGUM
 
 | Operation | Order |
 |---|---|
-| `start_run` (MCP) / `POST /api/runs` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR` (MCP), `PROTOCOL_UNKNOWN`, `INVALID_ARGUMENT` (title, project, worktree, conductorSessionId) |
+| `start_run` (MCP) / `POST /api/runs` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR` (MCP), `PROTOCOL_UNKNOWN`, `INVALID_ARGUMENT` (title, project, worktree, conductorSessionId, `params`: shape, undeclared, missing, invalid, mismatch; then the sub-protocol tree's params, with `details.via`) |
 | `claim_run` | `CALLER_ANONYMOUS`, `NOT_CONDUCTOR`, `INVALID_ARGUMENT` (force), `RUN_UNKNOWN`, `ASSIGNED_ELSEWHERE` (details `{conductorSessionId}`) |
-| `start_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `STEP_SKIPPED`, `CONDITION_PENDING`, `PHASE_LOCKED` (those three from open), `INVALID_TRANSITION` |
+| `start_step` | `CALLER_ANONYMOUS`, `RUN_UNKNOWN`, `STEP_UNKNOWN`, `STEP_SKIPPED`, `CONDITION_PENDING`, `PHASE_LOCKED` (those three from open), `INVALID_TRANSITION`, `INVALID_ARGUMENT` (a sub-protocol step whose resolved params no longer fit the child's snapshot; `details.via` = `[stepId]`) |
 | `submit_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (proof, accept, itemId, option), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY` (human step or human-decided decision), `WRONG_STEP_TYPE` (command), `DERIVED_STEP` (subprotocol), `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `WRONG_STEP_TYPE` (option on non-decision), `INVALID_ARGUMENT` (no option on a decision), `OPTION_UNKNOWN`, `STEP_SKIPPED`, `CONDITION_PENDING`, `PHASE_LOCKED` (those three from open), `INVALID_TRANSITION` (step, then item), `CHECKLIST_INCOMPLETE` (details `{pending}`), `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`; with `accept:true`: `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (details `{pending}`; not for an item); then per file artifact `TARGET_MISSING`, `ARTIFACT_TARGET_FORBIDDEN`; then `ARTIFACT_UNREADABLE` |
 | `review_proof` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (verdict, itemId), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY` (human step or human-decided decision), `NOT_ASSIGNED_CONDUCTOR`, `WRONG_STEP_TYPE` (itemId on non-checklist), `ITEM_UNKNOWN`, `NO_PENDING_PROOF`; reject: `INVALID_ARGUMENT` (reason); accept of a step: `WRONG_STEP_TYPE` (quorum), `PHASE_LOCKED`, `DEPS_INCOMPLETE` (item acceptance is not gated) |
 | `attest` | `CALLER_ANONYMOUS`, `INVALID_ARGUMENT` (verdict, note), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `HUMAN_ONLY`, `NOT_WORKER`, `WRONG_STEP_TYPE`, `NO_PENDING_PROOF`, `SUBMITTER_CANNOT_ATTEST`, `ALREADY_ATTESTED`, `QUORUM_CLOSED` |
@@ -73,20 +74,21 @@ Each operation refuses at the first failing check, in this order (`INVALID_ARGUM
 | `POST …/signoff` | `INVALID_ARGUMENT` (proof, option), `RUN_UNKNOWN`, `STEP_UNKNOWN`, `WRONG_STEP_TYPE` (neither a human step nor a human-decided decision; option on a human step), `INVALID_ARGUMENT` (no option on a decision), `OPTION_UNKNOWN`, `INVALID_TRANSITION` (done), `STEP_SKIPPED`, `CONDITION_PENDING` (both from open), `PHASE_LOCKED`, `DEPS_INCOMPLETE`, `ARTIFACTS_REQUIRED`, `ARTIFACT_INVALID`, `TARGET_MISSING`, `ARTIFACT_UNREADABLE` |
 | `PATCH /api/runs/:id` | `INVALID_ARGUMENT` (body keys), `RUN_UNKNOWN`, `INVALID_ARGUMENT` (values) |
 
-`INVALID_TRANSITION` carries `details.status`, plus `details.itemId` when the refusal is about a checklist item. `STEP_SKIPPED` carries `{decisionId, option}` (the root decision and the option it chose), `CONDITION_PENDING` `{decisionId}`, `OPTION_UNKNOWN` `{options}` (the decision's option ids).
+`INVALID_TRANSITION` carries `details.status`, plus `details.itemId` when the refusal is about a checklist item. `STEP_SKIPPED` carries `{decisionId, option}` (the root decision and the option it chose), `CONDITION_PENDING` `{decisionId}`, `OPTION_UNKNOWN` `{options}` (the decision's option ids). A param refusal (`INVALID_ARGUMENT` at start) carries `{param, reason: undeclared|missing|invalid|mismatch, pattern?, via?}`: `pattern` on `mismatch`, `via` (the sub-protocol step ids from the root run) when a descendant run's params are the ones refused; `params` that is not an object has `{reason: "invalid"}` only.
 
 ## Views
 
 Built in `src/views.js` and shared by MCP and HTTP.
 
-- `ProtocolSummary = {id, name, description, phases, steps, revision, updatedAt}`. `phases` and `steps` are counts.
+- `ProtocolSummary = {id, name, description, params:[{id, label, pattern}], phases, steps, revision, updatedAt}`. `phases` and `steps` are counts.
 - `RunBrief`:
   - fields: `{id, title, protocolId, protocolName, status, conductorSessionId, project, worktree, parent, progress:{steps, stepsDone, stepsSkipped, phases, phasesComplete, phasesSkipped}, createdAt, completedAt}`;
   - `stepsDone` counts done steps and `stepsSkipped` skipped ones (never both); `phasesComplete` counts complete phases that are not skipped, `phasesSkipped` skipped phases;
   - `status` is `active`|`done`;
   - `conductorSessionId` is the run tree root's assignment;
   - `parent` is `{runId, stepId}` or null.
-- `RunView = RunBrief + {phases:[{id, title, status: locked|active|complete|skipped, when, condition, steps:[StepView]}]}`. A phase's `when` is its stored condition or null; `condition` is its resolved `ConditionView` or null.
+- `RunView = RunBrief + {params:[{id, label, value}], phases:[{id, title, status: locked|active|complete|skipped, when, condition, steps:[StepView]}]}`. A phase's `when` is its stored condition or null; `condition` is its resolved `ConditionView` or null. `params` lists the run's declared params in declaration order, labels from the run's snapshot.
+- **Substitution:** `runView` and `stepView` apply `substitute` (`src/params.js`) with the run's params to every template field (see Run parameters): phase and step `title`, `dod`, checklist `items[].text`, `decision.question`, `decision.options[].label`, and `ConditionView.decisionTitle` / `optionLabel`. `Protocol` (`describe_protocol`, `GET /api/protocols/:id`) and `GET /api/runs/:id`'s `definition` stay raw.
 - `StepView`:
   - fields: `{id, title, type, dod, status, locked, dependsOn, depsDone, artifactsRequired, when, condition, submission, signoff, lastCleared}`, plus type-specific fields;
   - `when` is the step's stored condition or null; `condition` is null for a step with no condition (its own or its phase's), else `ConditionView = {state: active|pending|skipped, decisionId, decisionTitle, option, optionLabel}` (`option`, `optionLabel` null while pending; a skipped step names the root decision that skipped it);
@@ -140,12 +142,12 @@ Built in `src/views.js` and shared by MCP and HTTP.
 | `GET /api/health` | — | `{ok:true}` |
 | `POST /api/mcp` | cc forward envelope | MCP reply |
 | `GET /api/protocols` | — | `{protocols:[ProtocolSummary]}` |
-| `POST /api/protocols` | `{name, description?, phases}` | 201 `{protocol}` (revision 1) |
+| `POST /api/protocols` | `{name, description?, params?, phases}` | 201 `{protocol}` (revision 1) |
 | `GET /api/protocols/:id` | — | `{protocol}` |
-| `PUT /api/protocols/:id` | `{revision, name, description?, phases}` | `{protocol}` with revision+1; `REVISION_CONFLICT` (details `{revision}`) when `revision` ≠ stored |
+| `PUT /api/protocols/:id` | `{revision, name, description?, params?, phases}` | `{protocol}` with revision+1; `REVISION_CONFLICT` (details `{revision}`) when `revision` ≠ stored |
 | `DELETE /api/protocols/:id` | — | 204; `PROTOCOL_IN_USE` (details `{usedBy:[protocolId]}`) when another protocol's subprotocol step names it. Runs are unaffected. |
 | `GET /api/runs` | `?status=active\|done\|all` (default `active`) | `{runs:[RunBrief]}` |
-| `POST /api/runs` | `{protocolId, title?, project?, worktree?, conductorSessionId?}` | 201 `{run: RunView}` |
+| `POST /api/runs` | `{protocolId, title?, project?, worktree?, conductorSessionId?, params?}` | 201 `{run: RunView}` |
 | `GET /api/runs/:id` | — | `{run: RunView with every step's trail + definition}` |
 | `PATCH /api/runs/:id` | any of `{title, project, worktree, conductorSessionId}`; `project`, `worktree`, `conductorSessionId` may be null | `{run: RunBrief}`. `conductorSessionId` applies to the run tree's root and is not checked against live sessions. A changed `project`/`worktree` retargets later command checks of steps without their own `command.project`, and later file artifacts. |
 | `DELETE /api/runs/:id` | — | 204. Deletes the run, its descendants and their queued messages. `CHILD_RUN` for a child run. |
@@ -190,7 +192,7 @@ Built in `src/views.js` and shared by MCP and HTTP.
 ## Protocol definition schema
 
 ```js
-{ name, description?, phases: [
+{ name, description?, params?: [{ id, label, pattern }], phases: [
   { id, title, description?, steps: [
     { id, title, dod?, type, dependsOn?: [stepId], artifactsRequired?: boolean,
       when?:     { step, options: [optionId] },                   // any type: applies only on these options of decision `step`
@@ -198,7 +200,8 @@ Built in `src/views.js` and shared by MCP and HTTP.
       command?:  { shell, project?, worktree?, timeoutMs? },      // command (required there)
       quorum?:   { required, of },                                // quorum (required there)
       decision?: { question, decider: "human"|"worker", options: [{ id, label }] },  // decision (required there)
-      protocolId?: "p-…" } ] } ] }                                // subprotocol (required there)
+      protocolId?: "p-…",                                          // subprotocol (required there)
+      params?:   { [childParamId]: "literal or {{parentParamId}} template" } } ] } ] }  // subprotocol only
 // a phase may also carry `when?: { step, options }`
 ```
 
@@ -213,7 +216,8 @@ Built in `src/views.js` and shared by MCP and HTTP.
   - `artifactsRequired` defaults to `false`;
   - `command` is normalized to `{shell, project|null, worktree|null, timeoutMs|null}`, where a null timeout means `COMMAND_DEFAULT_TIMEOUT_MS`;
   - `when` is stored only when given (no null default), with `options` deduplicated in author order; `decision` is `{question, decider, options:[{id, label}]}`.
-- Protocol records add `{id, revision, createdAt, updatedAt}`. `PUT` ignores any top-level field except `revision`, `name`, `description` and `phases`.
+- `params` defaults to `[]`; a subprotocol step stores `params` (default `{}`).
+- Protocol records add `{id, revision, createdAt, updatedAt}`. `PUT` ignores any top-level field except `revision`, `name`, `description`, `params` and `phases`.
 - Limits:
   - phases: 1..`PHASES_MAX`;
   - steps per phase: 1..`STEPS_PER_PHASE_MAX`;
@@ -223,7 +227,8 @@ Built in `src/views.js` and shared by MCP and HTTP.
   - titles and names: ≤ `TITLE_MAX_CHARS`;
   - `dod` and descriptions: ≤ `TEXT_MAX_CHARS`;
   - `shell`: non-empty, ≤ `COMMAND_SHELL_MAX_CHARS`, no NUL;
-  - `timeoutMs`: `COMMAND_MIN_TIMEOUT_MS`..`COMMAND_MAX_TIMEOUT_MS`.
+  - `timeoutMs`: `COMMAND_MIN_TIMEOUT_MS`..`COMMAND_MAX_TIMEOUT_MS`;
+  - params: ≤ `PARAMS_MAX`; `label` ≤ `TITLE_MAX_CHARS`; `pattern` non-empty, ≤ `PARAM_PATTERN_MAX_CHARS`, compiling on its own as a `u`-flag RegExp; a supplied or mapped value ≤ `PARAM_VALUE_MAX_CHARS`, no NUL.
 
 A failed validation → `DEFINITION_INVALID` with `details.errors:[{path, code, message}]`, where `code` is one of:
 
@@ -242,6 +247,20 @@ A failed validation → `DEFINITION_INVALID` with `details.errors:[{path, code, 
 | `CONDITION_NOT_DECISION` | `when.step` names a step that is not a decision |
 | `CONDITION_FORWARD` | the decision does not come first: for a step, a later phase or the same phase at the step's own index or later; for a phase, the same or a later phase |
 | `CONDITION_OPTION_UNKNOWN` | an option id the decision lacks; the message lists its options |
+| `PARAM_UNDECLARED` | a template field or a sub-protocol mapping value has a `{{id}}` naming no param this protocol declares |
+| `PARAM_IN_SHELL` | a `{{id}}` placeholder in `command.shell` (declared or not); the message names the `$CP_PARAM_<ID>` form |
+| `SUBPROTOCOL_PARAM_INVALID` | a known child's mapping names a param it does not declare, leaves one unmapped, or maps a literal that fails the child's pattern (templated values are checked at run start) |
+
+## Run parameters
+
+A protocol declares `params`; `start_run` / `POST /api/runs` supply `params: {<id>: <string>}`. Values are validated (`checkParams` in `src/params.js`) and immutable: `PATCH /api/runs/:id` refuses a `params` key.
+
+- **Match rule:** a value must match its declared `pattern` in full (`compilePattern`: the pattern is compiled alone, then wrapped as `^(?:…)$`).
+- **Placeholders:** exactly `{{<slug>}}` (`SLUG_RE`). Anything else (`{{ x }}`, `{{X}}`) is literal text. Substitution is one pass: values are not re-expanded. A placeholder naming no param of the run stays raw.
+- **Template fields** (owner: `mapStepTemplates` / `mapPhaseTemplates` in `src/params.js`): phase `title`; step `title`, `dod`, `items[].text`, `decision.question`, `decision.options[].label`. Conductor messages and child-run titles embed the substituted step title. The stored definition, the run snapshot, `check.command` and the trail keep the raw text.
+- **Commands:** values reach a command check only as exec `env`, never in `shell`, and no tool takes a command. `envName` maps an id to its variable: `CP_PARAM_` + the id uppercased with `-` as `_` (`ticket-id` → `CP_PARAM_TICKET_ID`). `env` is added to the exec body only when the run has params.
+- **Sub-protocols:** a sub-protocol step's `params` maps each child param to a literal or a template over the parent's params, resolved by `resolveChildParams` when the child run is created. `start_run` checks the whole tree (`checkParamTree`) before creating the run; `start_step` runs the same check for the child it creates.
+- **Migration:** `src/migrate.js` fills `params` on stored protocols, runs and run snapshots when the store loads.
 
 ## Artifact input
 
@@ -281,7 +300,7 @@ An empty line range (past the end of the file) is also `ARTIFACT_UNREADABLE`. A 
 
 | Route | Env var | Use |
 |---|---|---|
-| `POST $CONDUCTOR_URL/api/exec` | `CONDUCTOR_URL` | Command checks (`shell`, `timeoutMs`, `maxOutputBytes: COMMAND_MAX_OUTPUT_BYTES`; fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`) and artifact reads (`argv`, `maxOutputBytes: ARTIFACT_EXEC_MAX_OUTPUT_BYTES`) |
+| `POST $CONDUCTOR_URL/api/exec` | `CONDUCTOR_URL` | Command checks (`shell`, `env` (the run's params, only when it has any), `timeoutMs`, `maxOutputBytes: COMMAND_MAX_OUTPUT_BYTES`; fetch deadline `timeoutMs + EXEC_FETCH_SLACK_MS`) and artifact reads (`argv`, `maxOutputBytes: ARTIFACT_EXEC_MAX_OUTPUT_BYTES`) |
 | `POST $CONDUCTOR_MCP_URL/tools/send_prompt` | `CONDUCTOR_MCP_URL` | Conductor messages `{sessionId, text}`. Delivered = HTTP 200 with no `ok:false`, `code` or `error`. |
 | `GET $CONDUCTOR_URL/api/instances` | `CONDUCTOR_URL` | `/api/conductors`: rows with `project === ".conduct"` whose `status` is not `exited` or `crashed` |
 
