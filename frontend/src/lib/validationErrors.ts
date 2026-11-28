@@ -6,6 +6,8 @@ export interface GroupedErrors {
   byPath: Map<string, string[]>;
   forStep(pi: number, si: number): string[];
   forPhase(pi: number): string[];
+  /** The errors of declared param `i`, or of its `field` (`id`, `label`, `pattern`). */
+  forParam(i: number, field?: string): string[];
   /** The step's errors whose first path segment after the step is not one of `fields` (or that sit on the step itself). */
   forStepExcept(pi: number, si: number, fields: readonly string[]): string[];
   /** The errors under a step's field, e.g. `command.shell`, `dependsOn`, `items[0].id`. */
@@ -14,6 +16,7 @@ export interface GroupedErrors {
 }
 
 const STEP_RE = /^phases\[(\d+)\]\.steps\[(\d+)\](?:\.(.+))?$/;
+const PARAM_RE = /^params\[(\d+)\](?:\.(.+))?$/;
 const PHASE_RE = /^phases\[(\d+)\](?:\.(?!steps\b)(.+))?$/;
 
 /** Parses `details.errors` (anything else yields no errors). */
@@ -29,7 +32,7 @@ export function groupErrors(errors: readonly ValidationError[]): GroupedErrors {
   const general: string[] = [];
   for (const e of errors) {
     const text = `${e.path ? `${e.path}: ` : ''}${e.message}`;
-    if (!STEP_RE.test(e.path) && !PHASE_RE.test(e.path)) general.push(text);
+    if (!STEP_RE.test(e.path) && !PHASE_RE.test(e.path) && !PARAM_RE.test(e.path)) general.push(text);
     (byPath.get(e.path) ?? byPath.set(e.path, []).get(e.path)!).push(e.message);
   }
   const collect = (match: (path: string) => boolean) => [...byPath].filter(([p]) => match(p)).flatMap(([, msgs]) => msgs);
@@ -37,6 +40,10 @@ export function groupErrors(errors: readonly ValidationError[]): GroupedErrors {
     byPath,
     general,
     forStep: (pi, si) => collect((p) => { const m = STEP_RE.exec(p); return !!m && +m[1]! === pi && +m[2]! === si; }),
+    forParam: (i, field) => collect((p) => {
+      const m = PARAM_RE.exec(p);
+      return !!m && +m[1]! === i && (field === undefined || m[2] === field);
+    }),
     forPhase: (pi) => collect((p) => { const m = PHASE_RE.exec(p); return !!m && +m[1]! === pi; }),
     forStepExcept: (pi, si, fields) => collect((p) => {
       const m = STEP_RE.exec(p);

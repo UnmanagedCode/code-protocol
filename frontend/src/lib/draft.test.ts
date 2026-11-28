@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addItem, addPhase, addStep, fromProtocol, idsInUse, moveItem, movePhase, moveStep, moveStepToPhase, newDraft, removeItem, removePhase,
-  removeStep, renameStepId, setItem, setPhase, setStep, setStepType, toBody, toggleDependency, type Draft,
+  addItem, addParam, addPhase, addStep, fromProtocol, idsInUse, moveItem, movePhase, moveStep, moveStepToPhase, newDraft, removeItem, removePhase,
+  removeParam, removeStep, renameStepId, setItem, setParam, setPhase, setStep, setStepType, toBody, toggleDependency, type Draft,
   addOption, addStepToBranch, canMoveStep, decisionsBefore, moveOption, removeOption, setOption, setPhaseCondition, setStepCondition,
   togglePhaseConditionOption, toggleStepConditionOption,
 } from './draft.ts';
@@ -12,6 +12,7 @@ const step = (id: string, dependsOn: string[] = []) => ({ id, title: id, dod: ''
 const base = (): Draft => ({
   name: 'P',
   description: '',
+  params: [],
   phases: [
     { id: 'build', title: 'Build', steps: [step('design'), step('implement', ['design']), step('tests', ['implement', 'design'])] },
     { id: 'ship', title: 'Ship', steps: [step('approve')] },
@@ -136,7 +137,7 @@ describe('toBody / fromProtocol', () => {
     let d = setStepType(base(), 0, 0, 'command');
     d = setStep(d, 0, 0, { command: { shell: 'true', project: '', worktree: '', timeoutMs: null } });
     const body = toBody({ ...d, phases: d.phases.map((p) => ({ ...p, extra: 1 })) as Draft['phases'] });
-    expect(Object.keys(body).sort()).toEqual(['description', 'name', 'phases']);
+    expect(Object.keys(body).sort()).toEqual(['description', 'name', 'params', 'phases']);
     expect(Object.keys(body.phases[0]!).sort()).toEqual(['id', 'steps', 'title']);
     expect(body.phases[0]!.steps[0]!.command).toEqual({ shell: 'true', project: null, worktree: null, timeoutMs: null });
     expect(body.phases[0]!.steps[1]).not.toHaveProperty('command');
@@ -145,9 +146,46 @@ describe('toBody / fromProtocol', () => {
   it('fromProtocol copies a stored record without its metadata and without sharing structure', () => {
     const rec = { id: 'p-1', revision: 3, createdAt: 'x', updatedAt: 'y', ...base() };
     const d = fromProtocol(rec);
-    expect(Object.keys(d).sort()).toEqual(['description', 'name', 'phases']);
+    expect(Object.keys(d).sort()).toEqual(['description', 'name', 'params', 'phases']);
     d.phases[0]!.steps[0]!.title = 'changed';
     expect(rec.phases[0]!.steps[0]!.title).toBe('design');
+  });
+});
+
+describe('params', () => {
+  const sub = (): Draft => {
+    let d = setStepType(base(), 0, 0, 'subprotocol');
+    d = setStep(d, 0, 0, { protocolId: 'p-1', params: { n: '{{ticket}}' } });
+    return addParam(addParam(d));
+  };
+
+  it('addParam never reuses an id in use; setParam edits one param and removeParam drops it', () => {
+    let d = addParam(addParam(base()));
+    expect(d.params.map((p) => p.id)).toEqual(['param-1', 'param-2']);
+    d = addParam(removeParam(d, 0));
+    expect(d.params.map((p) => p.id)).toEqual(['param-2', 'param-3']);
+    d = setParam(setParam(d, 1, { label: 'L' }), 1, { pattern: '[0-9]+' });
+    expect(d.params[1]).toMatchObject({ id: 'param-3', label: 'L', pattern: '[0-9]+' });
+    expect(d.params[0]).toMatchObject({ id: 'param-2' });
+  });
+
+  it('toBody and fromProtocol round-trip the declarations and a sub-protocol step’s mapping', () => {
+    const d = setParam(sub(), 0, { id: 'ticket', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' });
+    const body = toBody(d);
+    expect(body.params[0]).toEqual({ id: 'ticket', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' });
+    expect(body.phases[0]!.steps[0]!.params).toEqual({ n: '{{ticket}}' });
+    expect(body.phases[0]!.steps[1]).not.toHaveProperty('params');
+    const back = fromProtocol({ ...body, params: body.params });
+    expect(toBody(back)).toEqual(body);
+    back.phases[0]!.steps[0]!.params!.n = 'changed';
+    expect(body.phases[0]!.steps[0]!.params!.n).toBe('{{ticket}}');
+  });
+
+  it('changing the sub-protocol clears the mapping, and leaving the subprotocol type drops it', () => {
+    const d = sub();
+    expect(setStep(d, 0, 0, { protocolId: 'p-1' }).phases[0]!.steps[0]!.params).toEqual({ n: '{{ticket}}' });
+    expect(setStep(d, 0, 0, { protocolId: 'p-2' }).phases[0]!.steps[0]!.params).toEqual({});
+    expect(setStepType(d, 0, 0, 'freeform').phases[0]!.steps[0]).not.toHaveProperty('params');
   });
 });
 
@@ -160,6 +198,7 @@ const on = (id: string, d: string, ...options: string[]): StepDef => ({ ...step(
 const branchy = (): Draft => ({
   name: 'B',
   description: '',
+  params: [],
   phases: [
     { id: 'p1', title: 'P1', steps: [step('pre'), dec('dd'), on('sa', 'dd', 'a'), on('sb', 'dd', 'b'), step('post')] },
     { id: 'p2', title: 'P2', when: { step: 'dd', options: ['a'] }, steps: [on('later', 'dd', 'a', 'b')] },
@@ -243,7 +282,7 @@ describe('decision and condition operations', () => {
   });
 
   it('a nested decision’s steps count as its parent’s branch', () => {
-    const d: Draft = { name: '', description: '', phases: [{ id: 'p', title: 'P', steps: [dec('d1'), dec('d2', ['x', 'y'], ['d1', 'a']), on('sx', 'd2', 'x'), step('post')] }] };
+    const d: Draft = { name: '', description: '', params: [], phases: [{ id: 'p', title: 'P', steps: [dec('d1'), dec('d2', ['x', 'y'], ['d1', 'a']), on('sx', 'd2', 'x'), step('post')] }] };
     expect(ids(addStepToBranch(d, 0, 'd1', 'b'))).toEqual(['d1', 'd2', 'sx', 'step-5', 'post']);
   });
 

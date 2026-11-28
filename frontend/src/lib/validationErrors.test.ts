@@ -47,3 +47,24 @@ describe('parseErrors', () => {
     expect(parseErrors({ errors: [null, { message: 7 }, { path: 'a', message: 'm' }] })).toEqual([{ path: 'a', code: '', message: 'm' }]);
   });
 });
+
+// Invariant: a declared param's errors are shown at that param, and never repeated in the general list.
+describe('param errors', () => {
+  const g = groupErrors([
+    { path: 'params[0].pattern', code: 'FIELD_INVALID', message: 'not a regex' },
+    { path: 'params[1]', code: 'FIELD_INVALID', message: 'must be an object' },
+    { path: 'phases[0].steps[0].params.n', code: 'SUBPROTOCOL_PARAM_INVALID', message: 'bad mapping' },
+  ]);
+
+  it('places params[i].<field> on that param and field, not in general', () => {
+    expect(g.forParam(0, 'pattern')).toEqual(['not a regex']);
+    expect(g.forParam(0, 'label')).toEqual([]);
+    expect(g.forParam(0)).toEqual(['not a regex']);
+    expect(g.forParam(1)).toEqual(['must be an object']);
+    expect(g.general).toEqual([]);
+  });
+
+  it('places a step’s mapping errors under the step’s params field', () => {
+    expect(g.forField(0, 0, 'params')).toEqual(['bad mapping']);
+  });
+});

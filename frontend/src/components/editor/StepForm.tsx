@@ -17,7 +17,7 @@ import { QuorumFields } from './typeFields/QuorumFields';
 import { SubprotocolFields } from './typeFields/SubprotocolFields';
 
 // The step paths the form shows beside a field; any other error on the step is listed at the top.
-const FIELD_PATHS = ['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', 'items', 'command', 'quorum', 'protocolId', 'decision', 'when'];
+const FIELD_PATHS = ['id', 'title', 'dod', 'type', 'dependsOn', 'artifactsRequired', 'items', 'command', 'quorum', 'protocolId', 'decision', 'when', 'params'];
 
 export function StepForm({ draft, pi, si, errors, selfId, onChange }: {
   draft: Draft;

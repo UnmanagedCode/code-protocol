@@ -13,6 +13,8 @@ export interface DecisionOption { id: string; label: string }
 export interface DecisionDef { question: string; decider: Decider; options: DecisionOption[] }
 /** A step or phase applies only when decision `step` picked one of `options`. */
 export interface Condition { step: string; options: string[] }
+/** A run parameter a protocol declares; a supplied value must match `pattern` in full. */
+export interface ParamDecl { id: string; label: string; pattern: string }
 export interface StepDef {
   id: string;
   title: string;
@@ -26,6 +28,8 @@ export interface StepDef {
   protocolId?: string;
   decision?: DecisionDef;
   when?: Condition;
+  /** Sub-protocol steps: the child's param id → literal or `{{parentParam}}` template. */
+  params?: Record<string, string>;
 }
 export interface PhaseDef { id: string; title: string; description?: string; when?: Condition; steps: StepDef[] }
 export interface Protocol {
@@ -33,11 +37,12 @@ export interface Protocol {
   revision: number;
   name: string;
   description: string;
+  params: ParamDecl[];
   phases: PhaseDef[];
   createdAt: string;
   updatedAt: string;
 }
-export interface ProtocolSummary { id: string; name: string; description: string; phases: number; steps: number; revision: number; updatedAt: string }
+export interface ProtocolSummary { id: string; name: string; description: string; params: ParamDecl[]; phases: number; steps: number; revision: number; updatedAt: string }
 
 // ---- evidence ----
 export interface FileArtifact {
@@ -176,7 +181,8 @@ export interface StepView {
   trailDropped?: number;
 }
 export interface PhaseView { id: string; title: string; status: PhaseStatus; when: Condition | null; condition: ConditionView | null; steps: StepView[] }
-export interface RunView extends RunBrief { phases: PhaseView[]; definition?: { phases: PhaseDef[] } }
+export interface RunParamView { id: string; label: string; value: string }
+export interface RunView extends RunBrief { params: RunParamView[]; phases: PhaseView[]; definition?: { phases: PhaseDef[] } }
 export interface Conductor { sessionId: string; displayLabel: string | null; status: string | null }
 
 // ---- refusals ----
