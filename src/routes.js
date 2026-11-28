@@ -51,7 +51,7 @@ export function buildRoutes({ engine, cc, log = console, sseMaxClients = SSE_MAX
   r.get('/runs', h((req, res) => res.json({ runs: engine.listRuns(req.query.status ?? 'active').map((run) => V.runBrief(engine, run)) })));
   r.post('/runs', h(async (req, res) => {
     const b = req.body ?? {};
-    const id = await engine.startRun({ protocolId: b.protocolId, title: b.title, project: b.project, worktree: b.worktree, conductorSessionId: b.conductorSessionId }, HUMAN);
+    const id = await engine.startRun({ protocolId: b.protocolId, title: b.title, project: b.project, worktree: b.worktree, conductorSessionId: b.conductorSessionId, params: b.params }, HUMAN);
     res.status(201).json({ run: V.runView(engine, engine.getRun(id)) });
   }));
   r.get('/runs/:id', h((req, res) => res.json(fullRun(engine.getRun(req.params.id)))));

@@ -22,7 +22,7 @@ frontend/
     components/ui/    button, badge, input, textarea, label, native-select, alert, dialog (native <dialog>)
     components/       StatusLine, ErrorNotice, ConfirmDialog, Field, BoardLayout (phase board + step panel, shared by editor and run view)
     components/branch/  BranchView (BlockList: a phase's blocks, branches as column grids), layoutClasses (literal grid and width classes)
-    components/editor/  ProtocolList, ProtocolEditor, PhaseBoard, PhaseColumn, StepCard, DependencyArrows, StepForm, ConditionFields, typeFields/ (… DecisionFields)
+    components/editor/  ProtocolList, ProtocolEditor, ParamsFields (the Parameters section, between the header row and the alerts, `shrink-0` so the board height chain holds), PhaseBoard, PhaseColumn, StepCard, DependencyArrows, StepForm, ConditionFields, typeFields/ (… DecisionFields; SubprotocolFields also edits the child-param mapping)
     components/runs/    RunList, StartRunDialog, RunView (RunDetail), RunPhaseColumn, PhaseProgress, RunStepCard, StepPanel, SubmissionView, ArtifactList, CheckResultView, QuorumView, ChecklistItems, TrailList, SignoffForm, ReopenForm, AssignConductor
     security/renderAsText.test.tsx
     test/             setup, fake EventSource and ResizeObserver, fetch stub, fixtures
@@ -37,11 +37,11 @@ frontend/
 | `types.ts` | TypeScript mirror of the views in protocol.md |
 | `route.ts` | query routes, `navigate`, `go`, the leave guard |
 | `sse.ts` | the shared `EventSource`, backoff, reconnect, connection state |
-| `draft.ts` | editor model and its pure operations (conditions and decision options included), `toBody`, `fromProtocol` |
+| `draft.ts` | editor model and its pure operations (conditions, decision options and params: `addParam`, `setParam`, `removeParam`; setting a step's `protocolId` clears its `params` mapping), `toBody`, `fromProtocol` |
 | `branchLayout.ts` | `layoutPhase`: where every step of a phase sits in branch columns (shared by the editor and the run view); `columnOrder` |
 | `slug.ts` | ids matching `SLUG_RE` |
 | `stepTypes.ts` | `STEP_TYPE_INFO`: label, whether `artifactsRequired` is allowed, the type's field, its blank; `DECIDER_LABELS` |
-| `validationErrors.ts` | places `DEFINITION_INVALID` errors on a phase, step or field |
+| `validationErrors.ts` | places `DEFINITION_INVALID` errors on a phase, step or field (`forParam(i, field?)` for `params[i]…`, kept out of `general`) |
 | `arrows.ts` | dependency-arrow geometry |
 | `artifactsInput.ts` | sign-off artifact rows → API input |
 | `statusStyle.ts` | status → badge variant |
@@ -68,7 +68,7 @@ Routes live in the query string and change with `history.replaceState` only (plu
 
 ## Editor model
 
-- `Draft = {name, description, phases}`. `baseline` is the server copy it came from, with its revision. `dirty` is `toBody(draft) ≠ toBody(baseline)`.
+- `Draft = {name, description, params, phases}`. `baseline` is the server copy it came from, with its revision. `dirty` is `toBody(draft) ≠ toBody(baseline)`.
 - A reload replaces the draft only when clean, or when the editor just saved or was told to discard. Otherwise the view shows "This protocol changed elsewhere (now revision N)" and keeps the edits.
 - Save sends `revision` of the baseline. On `REVISION_CONFLICT` it shows the conflict and sends nothing more until "Overwrite with my version" (a PUT with `details.revision`) or "Reload" (confirmed discard).
 - `draft.ts` operations are pure. They keep the structure the validator checks cheaply: no dangling, self or cross-phase dependency, the type's field matches the type, and no condition names a step that is not a decision or an option it lacks (`pruneConditions`, run by `removeStep`, `removePhase`, `setStepType` and `removeOption`; `renameStepId` and an option id rename rewrite the conditions). Everything else, a condition naming a later decision included, is the server's validator.
@@ -103,7 +103,7 @@ Routes live in the query string and change with `history.replaceState` only (plu
 
 ## Rendering user content
 
-User content always renders as text: names, titles, descriptions, DoD, item text, command shell, proof, artifact paths, labels, content, snapshots, output tails, refusal messages and details, conductor labels, session ids.
+User content always renders as text: names, titles, descriptions, DoD, item text, command shell, param labels, patterns and values, proof, artifact paths, labels, content, snapshots, output tails, refusal messages and details, conductor labels, session ids.
 
 - Only React text children; proof and output in `<pre className="whitespace-pre-wrap break-words">`.
 - No `<a>`; in-app navigation is a `<button>`. No Markdown.
@@ -158,6 +158,7 @@ It asserts:
 - title and h1; the editor builds a two-phase protocol and saves;
 - layout (1440×900 and 900×800 with six phases): columns side by side, cards stacked, every arrow ends within 2 px of its cards' right-edge midpoints, the step panel clear of the board, the page never scrolls horizontally, the board does at 900 px; light and dark;
 - board pinning (`assertBoardPinned`): the board's bottom is at the pane bottom for short phases and for a 30-step phase alike (same rect, the tall phase scrolls inside the board, `main` does not), in the editor and the run view with and without a selected step; arrows stay on their cards after the board scrolls; at 1440×300 the board keeps its floor; at 375 and 320 px the panel stacks under the board (at the pane bottom with no step selected) and nothing overflows. Screenshots show scrollbars only if Chromium honours `Emulation.setScrollbarsHidden`; the rect assertions are the proof;
+- run parameters: the editor declares a param and a step titled `Fix {{ticket}}` and saves; the start dialog refuses a non-matching value with one expected 400 (`expectFailure`) and an inline field error, then starts with a valid one; the run shows its Parameters block and the substituted title; nothing overflows, light and dark; `assertBoardPinned` still holds in the editor with a parameter row;
 - a revision conflict keeps the draft and the other edit;
 - a run: Ship locked, proof via MCP updates the open page without reload, run check, human sign-off (the fake cc receives the conductor message), reopen cascade, unassign and reassign;
 - no overflow: `main`, every panel, card, list row and heading have `scrollWidth ≤ clientWidth`, with 200-char unbroken names and titles, a 3000-char description, a 190-line definition of done, a long proof token and artifact label, and a 30-edge fan-in whose arrows stay inside the gutter;
@@ -166,4 +167,4 @@ It asserts:
 - branches (`assertBranchLayout`, at 1440, 900 and 360 px): an editor-built decision with a step per option, one spanning both and a rejoin step, with cross-column dependencies (`both` and `rejoin` on `alpha`); the per-option cards share a row side by side, no arrow passes through a card or a `[data-arrow-obstacle]` element, nor into its own two cards except within 4 px of each one's right-edge midpoint where it starts and ends (`assertArrowsClear`, after waiting until every path's ends sit on their cards' current midpoints, sampling every path each 1 px; also on a decision whose second option is empty, with a 200-character option label whose "Add step to" button stays one line), the spanning card's cell is within 2 px of the first column's left and the second's right, the rejoin card is full width like the decision, nothing overflows and the page never scrolls horizontally; a later phase's step on one option shows under "Branches of <decision>";
 - a human-decided run: every column pending, nothing overflows at 320 px with the decision form open, then a choice in the page greys the other branch ("not applicable: …") and the phase on the other option, the conductor gets "A human decided", the phase completes with the skipped step, and skipped cards keep 4.5:1 text and 3:1 border contrast, light and dark; a done decision offers no reopen;
 - a worker-decided run: `submit_proof {option}` over MCP and the conductor's accept give the reverse, and a reopen of the decision answers 409 `DECISION_FINAL`;
-- after every page, no response of status 400 or above, failed request, console error, page error or CSP violation. The tolerances are the `api/events` stream aborted by a navigation, the step-4 409 for that one `PUT`, and the `DECISION_FINAL` 409 of the worker-decided run (`expectFailure`, which fails if the 409 does not happen exactly once).
+- after every page, no response of status 400 or above, failed request, console error, page error or CSP violation. The tolerances are the `api/events` stream aborted by a navigation, the step-4 409 for that one `PUT`, the `DECISION_FINAL` 409 of the worker-decided run, and the 400 of the refused param value (`expectFailure`, which fails if the 409 does not happen exactly once).

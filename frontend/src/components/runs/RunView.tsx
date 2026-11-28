@@ -48,6 +48,16 @@ export function RunDetail({ id, stepId }: { id: string; stepId?: string }) {
         <p className="text-sm text-muted-foreground">
           {run.protocolName} · {target(run.project, run.worktree)} · {stepCount(run.progress)}
         </p>
+        {run.params.length > 0 && (
+          <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm" aria-label="Parameters">
+            {run.params.map((p) => (
+              <div key={p.id} className="contents">
+                <dt className="text-muted-foreground">{p.label} (<span className="font-mono">{p.id}</span>)</dt>
+                <dd><pre className="font-mono text-xs whitespace-pre-wrap break-words">{p.value}</pre></dd>
+              </div>
+            ))}
+          </dl>
+        )}
         <AssignConductor run={run} onChanged={res.reload} />
       </div>
       {res.error && <ErrorNotice error={res.error} />}

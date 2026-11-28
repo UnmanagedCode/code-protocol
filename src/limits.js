@@ -54,6 +54,14 @@ export const DECISION_OPTIONS_MAX = 6;
 export const TITLE_MAX_CHARS = 200;
 export const TEXT_MAX_CHARS = 20000;
 
+// Run parameters. cc turns a command's env overlay into a shell prelude
+// `export NAME='…'`, and quoting grows a value by at most 4 bytes per character.
+// The whole command must stay under Linux MAX_ARG_STRLEN (131072 bytes);
+// tests/limits.test.mjs pins the worst case.
+export const PARAMS_MAX = 20;
+export const PARAM_VALUE_MAX_CHARS = 1000;
+export const PARAM_PATTERN_MAX_CHARS = 500;
+
 // Text views
 export const TEXT_PROOF_PREVIEW_CHARS = 300;
 

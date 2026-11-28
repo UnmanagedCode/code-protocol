@@ -1,12 +1,13 @@
 import * as G from './gating.js';
 import { TEXT_PROOF_PREVIEW_CHARS } from './limits.js';
+import { mapPhaseTemplates, mapStepTemplates, substitute } from './params.js';
 
 // JSON views of protocols and runs, and their text renderings, shared by the MCP
 // tools and the HTTP API. `engine` supplies the reads (peekRun, rootOf).
 
 export function protocolSummary(p) {
   return {
-    id: p.id, name: p.name, description: p.description,
+    id: p.id, name: p.name, description: p.description, params: p.params,
     phases: p.phases.length, steps: p.phases.reduce((n, ph) => n + ph.steps.length, 0),
     revision: p.revision, updatedAt: p.updatedAt,
   };
@@ -24,21 +25,23 @@ export function runBrief(engine, run) {
 
 // A resolved condition with the decision's title and the chosen option's label
 // (both null while the decision is pending).
-function conditionView(cond, idx) {
+function conditionView(cond, idx, params) {
   if (!cond) return null;
   const dec = idx.get(cond.decisionId).def;
   const opt = cond.option === null ? null : dec.decision.options.find((o) => o.id === cond.option);
-  return { state: cond.state, decisionId: cond.decisionId, decisionTitle: dec.title, option: cond.option, optionLabel: opt?.label ?? null };
+  return { state: cond.state, decisionId: cond.decisionId, decisionTitle: substitute(dec.title, params), option: cond.option, optionLabel: opt ? substitute(opt.label, params) : null };
 }
 
 export function stepView(run, stepId, { trail = false } = {}, idx = G.stepIndex(run)) {
-  const { phase, def } = idx.get(stepId);
+  const { phase, def: raw } = idx.get(stepId);
+  // Display text carries the run's param values; the stored definition stays raw.
+  const def = mapStepTemplates(raw, (t) => substitute(t, run.params));
   const st = run.steps[stepId];
   const v = {
     id: def.id, title: def.title, type: def.type, dod: def.dod,
     status: G.viewStatus(run, stepId, phase, idx), locked: G.phaseLocked(run, phase, idx),
     dependsOn: def.dependsOn, depsDone: G.depsDone(run, def, idx), artifactsRequired: def.artifactsRequired,
-    when: def.when ?? null, condition: conditionView(G.conditionOf(run, stepId, idx), idx),
+    when: def.when ?? null, condition: conditionView(G.conditionOf(run, stepId, idx), idx, run.params),
     submission: st.submission, signoff: st.signoff, lastCleared: st.lastCleared ?? null,
   };
   if (def.type === 'decision') {
@@ -67,11 +70,15 @@ export function runView(engine, run, { trail = false } = {}) {
   const idx = G.stepIndex(run);
   return {
     ...runBrief(engine, run),
-    phases: run.definition.phases.map((ph, k) => ({
-      id: ph.id, title: ph.title, status: G.phaseStatus(run, k, idx),
-      when: ph.when ?? null, condition: conditionView(G.phaseConditionOf(run, k, idx), idx),
-      steps: ph.steps.map((s) => stepView(run, s.id, { trail }, idx)),
-    })),
+    params: run.definitions[run.protocolId].params.map((d) => ({ id: d.id, label: d.label, value: run.params[d.id] })),
+    phases: run.definition.phases.map((raw, k) => {
+      const ph = mapPhaseTemplates(raw, (t) => substitute(t, run.params));
+      return {
+        id: ph.id, title: ph.title, status: G.phaseStatus(run, k, idx),
+        when: ph.when ?? null, condition: conditionView(G.phaseConditionOf(run, k, idx), idx, run.params),
+        steps: ph.steps.map((s) => stepView(run, s.id, { trail }, idx)),
+      };
+    }),
   };
 }
 
@@ -100,7 +107,7 @@ const target = (r) => (r.project ? (r.worktree ? `${r.project}/${r.worktree}` : 
 
 export function textProtocols({ protocols }) {
   if (protocols.length === 0) return 'No protocols yet. Humans create them in the Code Protocol page.';
-  return protocols.map((p) => `${p.id}  ${p.name} — ${p.phases} phases, ${p.steps} steps (rev ${p.revision})`).join('\n');
+  return protocols.map((p) => `${p.id}  ${p.name} — ${p.phases} phases, ${p.steps} steps (rev ${p.revision})${p.params.length ? ` · params: ${p.params.map((d) => d.id).join(', ')}` : ''}`).join('\n');
 }
 
 const whenText = (w) => `when ${w.step} ∈ {${w.options.join(', ')}}`;
@@ -113,7 +120,7 @@ function stepDefDetail(s) {
   if (s.type === 'checklist') bits.push(`items: ${s.items.map((i) => i.id).join(', ')}`);
   if (s.type === 'command') bits.push(`command: ${s.command.shell}${s.command.project ? ` in ${s.command.project}${s.command.worktree ? `/${s.command.worktree}` : ''}` : ''}`);
   if (s.type === 'quorum') bits.push(`quorum ${s.quorum.required} of ${s.quorum.of}`);
-  if (s.type === 'subprotocol') bits.push(`sub-protocol ${s.protocolId}`);
+  if (s.type === 'subprotocol') bits.push(`sub-protocol ${s.protocolId}${Object.keys(s.params).length ? ` with ${Object.entries(s.params).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''}`);
   if (s.type === 'decision') bits.push(`decides (${s.decision.decider}): ${preview(s.decision.question)} — ${optionList(s.decision.options, ': ', ' | ')}`);
   return bits.length ? ` — ${bits.join('; ')}` : '';
 }
@@ -121,6 +128,7 @@ function stepDefDetail(s) {
 export function textProtocol({ protocol: p }) {
   const lines = [`${p.id}  ${p.name} (rev ${p.revision})`];
   if (p.description) lines.push(p.description);
+  if (p.params.length) lines.push('params:', ...p.params.map((d) => `  ${d.id} — ${d.label} (pattern ${d.pattern})`));
   p.phases.forEach((ph, k) => {
     lines.push('', `## ${k + 1}. ${ph.title} [${ph.id}]${ph.when ? ` ${whenText(ph.when)}` : ''}`);
     for (const s of ph.steps) {
@@ -163,6 +171,7 @@ function stepHints(s, { full = false } = {}) {
 
 export function textRun({ run }) {
   const lines = [runHeader(run)];
+  if (run.params.length) lines.push(`params: ${run.params.map((d) => `${d.id}=${JSON.stringify(d.value)}`).join(', ')}`);
   for (const ph of run.phases) {
     lines.push('', `## ${ph.title} [${ph.status}]`);
     for (const s of ph.steps) lines.push(`[${s.status}] ${s.id} — ${s.title} (${s.type})`, ...stepHints(s));

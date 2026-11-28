@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '@/App';
 import { ProtocolEditor } from '@/components/editor/ProtocolEditor';
 import { RunDetail } from '@/components/runs/RunView';
+import { StartRunDialog } from '@/components/runs/StartRunDialog';
 import { resetRoute } from '@/lib/route';
 import { brief, decisionRun, protocol, runView, summary } from '@/test/fixtures';
 import { render, settle, world } from '@/test/render';
@@ -70,6 +71,34 @@ describe.each(PAYLOADS)('payload %s', (payload) => {
     }
     const options = [...screen.getByLabelText('Sub-protocol').querySelectorAll('option')].map((o) => o.textContent);
     expect(options).toContain(payload);
+  });
+
+  it('is text in the Parameters section, the start-run param inputs and the run header', async () => {
+    const declared = [{ id: 'ticket', label: payload, pattern: payload }];
+    stubFetch({
+      'GET api/protocols': { protocols: [summary(t, { params: declared })] },
+      'GET api/protocols/p-0123456789': { protocol: protocol(t, { params: declared }) },
+      'GET api/conductors': { conductors: [] },
+      [`GET api/runs/${RUN}`]: { run: { ...runView(t), params: [{ id: 'ticket', label: payload, value: payload }] } },
+    });
+    const editor = render(<ProtocolEditor id="p-0123456789" />);
+    await screen.findByRole('group', { name: 'Phases' });
+    const region = screen.getByRole('region', { name: 'Parameters' });
+    expect(pageText(region)).toContain(payload);
+    assertNoMarkup(editor.container);
+    cleanup();
+
+    const dialog = render(<StartRunDialog open onClose={() => {}} />);
+    await screen.findByRole('option', { name: payload });
+    await user.selectOptions(screen.getByLabelText('Protocol'), 'p-0123456789');
+    expect(pageText(dialog.baseElement)).toContain(payload);
+    assertNoMarkup(dialog.baseElement);
+    cleanup();
+
+    const run = render(<RunDetail id={RUN} />);
+    await screen.findAllByRole('heading', { name: payload });
+    expect(pageText(run.container)).toContain(payload);
+    assertNoMarkup(run.container);
   });
 
   it('is text in the run list and the start-run dialog, conductor labels included', async () => {

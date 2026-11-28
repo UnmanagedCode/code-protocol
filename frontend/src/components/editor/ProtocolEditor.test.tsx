@@ -92,7 +92,7 @@ describe('saving', () => {
     await settle();
     const put = s.to(`PUT api/protocols/${ID}`);
     expect(put).toHaveLength(1);
-    expect(put[0]!.body).toEqual({ revision: 3, name: 'Release v2', description: 'Ship it', phases: protocol().phases });
+    expect(put[0]!.body).toEqual({ revision: 3, name: 'Release v2', description: 'Ship it', params: [], phases: protocol().phases });
     expect(await screen.findByText('rev 4')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -168,6 +168,69 @@ describe('saving', () => {
     const phase = await screen.findByRole('region', { name: 'Phase: Phase 1' });
     expect(stepIds(phase)).toHaveLength(1);
     expect(within(phase).getByRole('button', { name: /Step 1/ }).textContent).toContain('Freeform');
+  });
+});
+
+describe('parameters', () => {
+  it('a param added in the Parameters section is sent in the save body, and a server error on its pattern shows at that field', async () => {
+    const s = await open({
+      [`PUT api/protocols/${ID}`]: (_u: URL, body: { params: unknown[] }) => (body.params.length === 1
+        ? refusal(400, 'DEFINITION_INVALID', 'invalid', { errors: [{ path: 'params[0].pattern', code: 'FIELD_INVALID', message: 'is not a valid regular expression' }] })
+        : { protocol: protocol() }),
+    });
+    await user.click(screen.getByRole('button', { name: 'Add parameter' }));
+    const id = screen.getByLabelText('Parameter 1 id');
+    await user.clear(id);
+    await user.type(id, 'ticket');
+    await user.clear(screen.getByLabelText('Parameter 1 pattern'));
+    await user.type(screen.getByLabelText('Parameter 1 pattern'), '(');
+    await save();
+    await settle();
+    expect((s.to(`PUT api/protocols/${ID}`)[0]!.body as { params: unknown[] }).params).toEqual([{ id: 'ticket', label: 'Param 1', pattern: '(' }]);
+    const region = screen.getByRole('region', { name: 'Parameters' });
+    const patternSlot = screen.getByLabelText('Parameter 1 pattern').parentElement!;
+    expect(within(patternSlot).getByText('is not a valid regular expression')).toBeTruthy();
+    expect(within(screen.getByLabelText('Parameter 1 id').parentElement!).queryByText('is not a valid regular expression')).toBeNull();
+    expect(region.contains(patternSlot)).toBe(true);
+    expect(screen.queryByText(/The definition is invalid/)).toBeNull();
+  });
+
+  it('a whole-param error (path params[0]) shows in the row-level slot, not under an input', async () => {
+    await open({
+      [`GET api/protocols/${ID}`]: { protocol: protocol(undefined, { params: [{ id: 'ticket', label: 'Ticket', pattern: '.+' }] }) },
+      [`PUT api/protocols/${ID}`]: refusal(400, 'DEFINITION_INVALID', 'invalid', { errors: [{ path: 'params[0]', code: 'FIELD_INVALID', message: 'must be an object' }] }),
+    });
+    await user.type(nameInput(), ' v2');
+    await save();
+    await settle();
+    const slot = document.querySelector('[data-param-row-error]')!;
+    expect(slot.textContent).toBe('must be an object');
+    expect(screen.getAllByText('must be an object')).toHaveLength(1);
+    expect(screen.queryByText(/The definition is invalid/)).toBeNull();
+  });
+
+  it('a stored protocol’s params are loaded into the section and kept when saving', async () => {
+    const declared = [{ id: 'ticket', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' }];
+    const s = await open({ [`GET api/protocols/${ID}`]: { protocol: protocol(undefined, { params: declared }) }, [`PUT api/protocols/${ID}`]: { protocol: protocol(undefined, { params: declared, revision: 4 }) } });
+    expect((screen.getByLabelText('Parameter 1 label') as HTMLInputElement).value).toBe('Ticket');
+    await user.type(nameInput(), ' v2');
+    await save();
+    await settle();
+    expect((s.to(`PUT api/protocols/${ID}`)[0]!.body as { params: unknown }).params).toEqual(declared);
+  });
+
+  it('a sub-protocol step offers one input per param of the chosen protocol and sends the mapping', async () => {
+    const other = summary(undefined, { id: 'p-bbbbbbbbbb', name: 'Other', params: [{ id: 'n', label: 'Number', pattern: '[0-9]+' }] });
+    const s = await open({ 'GET api/protocols': { protocols: [summary(), other] }, [`PUT api/protocols/${ID}`]: { protocol: protocol(undefined, { revision: 4 }) } });
+    await user.click(document.querySelector<HTMLElement>('[data-step-id="design"]')!);
+    await user.selectOptions(screen.getByLabelText('Type'), 'subprotocol');
+    await settle();
+    await user.selectOptions(screen.getByLabelText('Sub-protocol'), 'p-bbbbbbbbbb');
+    await user.type(screen.getByLabelText(/Number \(n\)/), '7');
+    await save();
+    await settle();
+    const body = s.to(`PUT api/protocols/${ID}`)[0]!.body as { phases: { steps: { id: string; params?: unknown }[] }[] };
+    expect(body.phases[0]!.steps[0]!.params).toEqual({ n: '7' });
   });
 });
 

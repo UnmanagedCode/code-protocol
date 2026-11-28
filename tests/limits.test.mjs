@@ -28,3 +28,12 @@ test('a maximal sign-off whose every character JSON-escapes to 6 bytes is accept
   const r = await api(s.url, 'POST', `/api/runs/${runId}/steps/ok/signoff`, body);
   assert.equal(r.status, 200, JSON.stringify(r.json)?.slice(0, 200));
 });
+
+test('the worst-case command with every param at its maximum stays under Linux MAX_ARG_STRLEN', () => {
+  const MAX_ARG_STRLEN = 131072;
+  // cc prepends `export NAME='<value>'; ` per variable. Quoting turns each ' into 4 bytes ('\''),
+  // so a value grows by at most 4 bytes per character.
+  const overhead = 'export '.length + '=\'\'; '.length + 'CP_PARAM_'.length + 40; // 40: the longest slug
+  const prelude = L.PARAMS_MAX * (overhead + 4 * L.PARAM_VALUE_MAX_CHARS);
+  assert.ok(prelude + L.COMMAND_SHELL_MAX_CHARS * 3 < MAX_ARG_STRLEN, `${prelude} + shell exceeds ${MAX_ARG_STRLEN}`);
+});

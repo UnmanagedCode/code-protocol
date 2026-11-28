@@ -44,6 +44,21 @@ describe('RunDetail', () => {
     expect(await screen.findByText('c0nd0001')).toBeTruthy();
   });
 
+  it('shows the run’s parameters with label, id and value, and nothing when it has none', async () => {
+    const run = runView();
+    run.params = [{ id: 'ticket', label: 'Ticket', value: 'AB-12' }];
+    await open(undefined, run);
+    const dl = document.querySelector('dl[aria-label="Parameters"]')!;
+    expect(dl.textContent).toContain('Ticket');
+    expect(dl.textContent).toContain('ticket');
+    expect(dl.textContent).toContain('AB-12');
+  });
+
+  it('shows no Parameters block when the run has none', async () => {
+    await open(undefined, runView());
+    expect(document.querySelector('dl[aria-label="Parameters"]')).toBeNull();
+  });
+
   it('selecting a step puts it in the query and opens its panel', async () => {
     await open();
     await user.click(document.querySelector('[data-step-id="implement"]')!);

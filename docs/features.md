@@ -14,6 +14,7 @@ The wire contract (arguments, results, refusal codes) is in [protocol.md](protoc
 | Assigned conductor | The one conductor session that accepts proof for a run tree. |
 | Trail | The append-only history of a step: every start, submission, acceptance, rejection, attestation, check, reopen and failed message. |
 | Decision | A step that records one of its 2..`DECISION_OPTIONS_MAX` options, with a justification as its proof. A human decides it in the page, or a worker over MCP (`decider`). Once done it is final. |
+| Parameter | A named value a protocol declares (`id`, `label`, `pattern`) and each run supplies at start. Immutable. See Run parameters. |
 | Condition | `when {step, options}` on a step or a phase: it applies only when that earlier decision picked one of `options`. |
 | Skipped | A step (or phase) whose decision picked another option. It never runs and counts as done. Derived from the decision, never stored. |
 | Pending | An open conditional step whose decision is not made yet. It cannot start. |
@@ -74,6 +75,15 @@ The wire contract (arguments, results, refusal codes) is in [protocol.md](protoc
 - The child's gating is independent. When the child run is done, the parent step is done.
 - One conductor is assigned per run tree. Assignment is stored on the root run, and claiming or assigning any run in the tree assigns the whole tree.
 - A child run cannot be deleted on its own (`CHILD_RUN`). Deleting the root run deletes the whole tree.
+- **Params into the child:** when the child protocol declares params, the step maps every one explicitly (`params`: a literal, or `{{id}}` of the parent's params). A mapping that names an undeclared child param, leaves one out, or maps a literal failing the child's pattern is refused when the protocol is saved. `start_run` checks every templated mapping in the whole sub-protocol tree before the run exists (`details.via` names the failing step chain), and `start_step` checks again when it creates the child.
+
+## Run parameters
+
+- **Declare:** a protocol lists `params`, each `{id, label, pattern}`. A supplied value must match the pattern in full.
+- **Supply:** `start_run` (MCP) and `POST /api/runs` take `params: {<id>: value}`, every declared param, nothing else. A refusal names the param and the reason; no run is created. Values cannot change after start.
+- **Commands:** a command check receives the values as environment variables, `$CP_PARAM_<ID>` (`ticket-id` → `$CP_PARAM_TICKET_ID`), and nowhere else. They are never put into the command text, so a value is data whatever it contains. A `{{id}}` placeholder inside `command.shell` is refused when the protocol is saved.
+- **Display text:** `{{id}}` in a phase title, step title, definition of done, checklist item, decision question or option label is replaced by the run's value wherever the run is shown (MCP, the page) and in conductor messages and child-run titles. A placeholder naming no declared param is refused when the protocol is saved.
+- **Definitions render raw:** `describe_protocol`, the protocol editor, the run's stored definition snapshot and a check's recorded command keep the `{{id}}` text.
 
 ## Decisions and conditions
 
@@ -111,7 +121,7 @@ How a condition combines with each step type and rule:
 
 ## Command checks
 
-- The command text and its timeout come only from the protocol definition the run snapshotted. No MCP tool or route takes a command. A human can still author a protocol with any command through the HTTP API (see README → Known limitations).
+- The command text and its timeout come only from the protocol definition the run snapshotted. No MCP tool or route takes a command. The run's parameters reach the command only as `$CP_PARAM_<ID>` environment variables. A human can still author a protocol with any command through the HTTP API (see README → Known limitations).
 - Target: a step with its own `command.project` runs there (worktree: only its own `command.worktree`). A step without one runs in the run's **current** project and worktree, with `command.worktree` overriding the worktree. A human can change the run's target at any time with `PATCH /api/runs/:id`, so the target is read when the check starts, not from the snapshot.
 - The check runs through cc's `POST /api/exec`, so it also works for projects on remote systems.
 - `run_check` waits up to `CHECK_WAIT_MS` for the result. If the check is still running after that, the tool returns `check.status: "running"`, and the result is messaged to the assigned conductor when it finishes. An HTTP-started check always reports by message.
@@ -186,12 +196,14 @@ The phase board fills the page below the header and scrolls on its own in both d
 - A phase whose earlier phases hold a decision has an **Applies** control: "Always", or "when <decision>" with the options it applies on.
 - The step form edits the id (renaming updates every dependency and condition), title, definition of done, type, the type's own fields (checklist items, command shell with optional project, worktree and timeout in seconds, quorum counts, sub-protocol choice, a decision's question, who decides, and its options with id and label), "artifacts required" where the type allows it, the **Condition** (a decision that comes before the step, and the options it applies on), and dependencies. Removing a decision, one of its options, or changing its type drops the conditions that named it.
 - Save sends the revision it loaded. If someone else saved first, the page keeps your edits, shows the new revision, and offers **Reload** (confirmed) or **Overwrite with my version**. If the protocol changes elsewhere while you have unsaved edits, a notice says so and nothing is replaced.
-- Validation errors appear on the phase, card or field they name; the rest are listed above the board.
+- A **Parameters** section above the board edits the protocol's params (id, label, pattern; add and remove). A sub-protocol step shows one input per param of the chosen protocol, labelled `<label> (<id>)` with its pattern, taking a literal or `{{id}}`; changing the sub-protocol clears the mapping.
+- Validation errors appear on the phase, card or field they name (a param's on its row); the rest are listed above the board.
+- A protocol stored with `{{x}}` text that no param declares keeps working, and its runs show `{{x}}` as written, but saving it is refused until the text or the params are fixed.
 - Delete asks first, and names the protocols that use it when refused. Leaving with unsaved edits asks first.
 
 ### Run tracker
 
-- The list filters by active, done or all, and shows each run's title, protocol, status, step and phase progress, conductor, target and a sub-run badge. "Start run" picks a protocol, an optional title, project and worktree, and a live conductor (or none).
+- The list filters by active, done or all, and shows each run's title, protocol, status, step and phase progress, conductor, target and a sub-run badge. "Start run" picks a protocol, then asks for each of its params (label, id and pattern shown; a refusal of one shows at its field), an optional title, project and worktree, and a live conductor (or none). A run's header lists its parameters as label, id and value.
 - A run shows one chip per phase (locked, active, complete or skipped, with done-or-skipped/total) and the phases as columns of step cards, laid out in the same branch columns as the editor. A card shows its status, a locked marker, and what it is waiting on.
 - Branches: before a decision is made its columns and their steps read pending ("waiting on decision: <decision>"). Afterwards the chosen column is marked chosen, and the other columns, their steps and any phase on another option are greyed with "not applicable: <decision> chose <option>". The header counts skipped steps (`… · N skipped`).
 - A step's panel shows the definition of done, its dependencies, and every kind of evidence as text: the pending submission, the sign-off, the last cleared proof (event, time, who), artifacts (file path, line range and snapshot, or content), each checklist item's own proof, quorum tallies and attestations, the command check (status, exit, target, stdout and stderr tails), the child run link, and the trail with a notice when older entries were dropped.

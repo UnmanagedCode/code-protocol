@@ -14,6 +14,7 @@ import { endpoints } from '@/lib/endpoints';
 import { go, navigate, setLeaveGuard, type Route } from '@/lib/route';
 import type { Protocol } from '@/lib/types';
 import { groupErrors, parseErrors, type GroupedErrors } from '@/lib/validationErrors';
+import { ParamsFields } from './ParamsFields';
 import { PhaseBoard } from './PhaseBoard';
 import { StepForm } from './StepForm';
 
@@ -158,6 +159,8 @@ export function ProtocolEditor({ id }: { id: string }) {
         <Button type="button" disabled={saving || deleted || (!isNew && !dirty)} onClick={() => void save()}>Save</Button>
         {!isNew && <Button type="button" variant="outline" disabled={deleted} onClick={() => setConfirm('delete')}>Delete</Button>}
       </div>
+
+      <ParamsFields draft={draft} errors={errors} onChange={update} />
 
       {deleted && <Alert variant="warning"><AlertTitle>This protocol was deleted</AlertTitle><AlertDescription>Saving is disabled.</AlertDescription></Alert>}
       {behind && <Alert variant="info"><AlertTitle>This protocol changed elsewhere (now revision {serverRevision})</AlertTitle><AlertDescription>Your edits are kept; saving will ask you to resolve the conflict.</AlertDescription></Alert>}

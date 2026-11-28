@@ -1,6 +1,6 @@
 import { slugify } from './slug.ts';
 import { STEP_TYPE_INFO } from './stepTypes.ts';
-import type { Condition, DecisionOption, PhaseDef, Protocol, StepDef, StepType } from './types.ts';
+import type { Condition, DecisionOption, ParamDecl, PhaseDef, Protocol, StepDef, StepType } from './types.ts';
 
 // The editor's model and its pure operations. Each operation returns a new Draft and
 // keeps the structure the validator checks cheaply (no dangling, self or cross-phase
@@ -8,7 +8,7 @@ import type { Condition, DecisionOption, PhaseDef, Protocol, StepDef, StepType }
 // the type's field matches its type); every other rule (a condition naming a later
 // decision, for one) is the server's.
 
-export interface Draft { name: string; description: string; phases: PhaseDef[] }
+export interface Draft { name: string; description: string; params: ParamDecl[]; phases: PhaseDef[] }
 
 const without = <T,>(list: readonly T[], i: number): T[] => list.filter((_, k) => k !== i);
 const swap = <T,>(list: readonly T[], i: number, j: number): T[] => {
@@ -30,21 +30,22 @@ const newStep = (d: Draft, title: string): StepDef => ({
 
 /** A new protocol: one phase holding one freeform step. */
 export function newDraft(): Draft {
-  const base: Draft = { name: '', description: '', phases: [] };
+  const base: Draft = { name: '', description: '', params: [], phases: [] };
   const phase: PhaseDef = { id: 'phase-1', title: 'Phase 1', steps: [] };
   const withPhase = { ...base, phases: [phase] };
   return { ...withPhase, phases: [{ ...phase, steps: [newStep(withPhase, 'Step 1')] }] };
 }
 
-export function fromProtocol(p: Pick<Protocol, 'name' | 'description' | 'phases'>): Draft {
-  return structuredClone({ name: p.name, description: p.description, phases: p.phases });
+export function fromProtocol(p: Pick<Protocol, 'name' | 'description' | 'params' | 'phases'>): Draft {
+  return structuredClone({ name: p.name, description: p.description, params: p.params, phases: p.phases });
 }
 
 /** The request body: the schema's keys only, each step with just its own type's field. */
-export function toBody(d: Draft): { name: string; description: string; phases: PhaseDef[] } {
+export function toBody(d: Draft): { name: string; description: string; params: ParamDecl[]; phases: PhaseDef[] } {
   return {
     name: d.name,
     description: d.description,
+    params: d.params.map((p) => ({ id: p.id, label: p.label, pattern: p.pattern })),
     phases: d.phases.map((p) => ({
       id: p.id,
       title: p.title,
@@ -59,7 +60,7 @@ export function toBody(d: Draft): { name: string; description: string; phases: P
           out.command = { shell: s.command.shell, project: s.command.project || null, worktree: s.command.worktree || null, timeoutMs: s.command.timeoutMs ?? null };
         }
         if (field === 'quorum' && s.quorum) out.quorum = { required: s.quorum.required, of: s.quorum.of };
-        if (field === 'protocolId') out.protocolId = s.protocolId ?? '';
+        if (field === 'protocolId') { out.protocolId = s.protocolId ?? ''; out.params = { ...s.params }; }
         if (field === 'decision' && s.decision) {
           out.decision = { question: s.decision.question, decider: s.decision.decider, options: s.decision.options.map((o) => ({ id: o.id, label: o.label })) };
         }
@@ -70,6 +71,20 @@ export function toBody(d: Draft): { name: string; description: string; phases: P
 }
 
 const copyWhen = (w: Condition): Condition => ({ step: w.step, options: [...w.options] });
+
+// ---- params ----
+export function addParam(d: Draft): Draft {
+  const used = new Set(d.params.map((p) => p.id));
+  let n = d.params.length + 1;
+  while (used.has(`param-${n}`)) n++;
+  return { ...d, params: [...d.params, { id: `param-${n}`, label: `Param ${n}`, pattern: '.+' }] };
+}
+export function setParam(d: Draft, i: number, patch: Partial<ParamDecl>): Draft {
+  return { ...d, params: mapAt(d.params, i, (p) => ({ ...p, ...patch })) };
+}
+export function removeParam(d: Draft, i: number): Draft {
+  return { ...d, params: without(d.params, i) };
+}
 
 // ---- conditions ----
 const allSteps = (d: Draft) => d.phases.flatMap((p) => p.steps);
@@ -246,6 +261,8 @@ export function moveStepToPhase(d: Draft, pi: number, si: number, toPi: number):
   };
 }
 export function setStep(d: Draft, pi: number, si: number, patch: Partial<StepDef>): Draft {
+  // A different child protocol declares different params: the old mapping no longer applies.
+  if (patch.protocolId !== undefined && patch.params === undefined && patch.protocolId !== d.phases[pi]!.steps[si]!.protocolId) patch = { ...patch, params: {} };
   return { ...d, phases: mapAt(d.phases, pi, (p) => ({ ...p, steps: mapAt(p.steps, si, (s) => ({ ...s, ...patch })) })) };
 }
 /** Renames a step id and rewrites every reference to it. A blank or already-used id is ignored. */
@@ -270,7 +287,7 @@ export function renameStepId(d: Draft, pi: number, si: number, next: string): Dr
 export function setStepType(d: Draft, pi: number, si: number, type: StepType): Draft {
   const step = d.phases[pi]!.steps[si]!;
   if (step.type === type) return d;
-  const { items: _i, command: _c, quorum: _q, protocolId: _p, decision: _d, ...rest } = step;
+  const { items: _i, command: _c, quorum: _q, protocolId: _p, decision: _d, params: _m, ...rest } = step;
   const info = STEP_TYPE_INFO[type];
   return pruneConditions(setStepWhole(d, pi, si, { ...rest, type, artifactsRequired: info.allowsArtifactsRequired ? step.artifactsRequired : false, ...info.blank() }));
 }

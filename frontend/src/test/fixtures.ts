@@ -16,6 +16,7 @@ export function protocol(t: Text = same, over: Partial<Protocol> = {}): Protocol
     revision: 3,
     name: t('Release'),
     description: t('Ship it'),
+    params: [],
     createdAt: AT,
     updatedAt: AT,
     phases: [
@@ -34,7 +35,7 @@ export function protocol(t: Text = same, over: Partial<Protocol> = {}): Protocol
 }
 
 export const summary = (t: Text = same, over: Partial<ProtocolSummary> = {}): ProtocolSummary => ({
-  id: 'p-0123456789', name: t('Release'), description: t('Ship it'), phases: 2, steps: 5, revision: 3, updatedAt: AT, ...over,
+  id: 'p-0123456789', name: t('Release'), description: t('Ship it'), params: [], phases: 2, steps: 5, revision: 3, updatedAt: AT, ...over,
 });
 
 export const brief = (t: Text = same, over: Partial<RunBrief> = {}): RunBrief => ({
@@ -80,6 +81,7 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
   const doneSubmission = submission(t, { acceptedBy: CONDUCTOR, acceptedAt: AT });
   const run: RunView = {
     ...brief(t),
+    params: [],
     phases: [
       { id: 'build', title: t('Build'), status: 'active', when: null, condition: null, steps: [
         base('design', t('Design'), 'freeform', {
@@ -123,6 +125,7 @@ export function runView(t: Text = same, over: Partial<RunView> = {}): RunView {
 export function bareRun(over: Partial<RunView> = {}): RunView {
   return {
     ...brief(same, { progress: { steps: 2, stepsDone: 0, phases: 1, phasesComplete: 0, stepsSkipped: 0, phasesSkipped: 0 } }),
+    params: [],
     phases: [{ id: 'only', title: 'Only', status: 'active', when: null, condition: null, steps: [
       base('human-step', 'Human step', 'human', { trail: [], trailDropped: 0 }),
       base('free', 'Free', 'freeform', { trail: [], trailDropped: 0 }),
@@ -148,6 +151,7 @@ export function decisionRun(chosen: 'a' | 'b' | null, t: Text = same, decider: D
   };
   return {
     ...brief(t, { progress: { steps: 4 + 1, stepsDone: chosen ? 1 : 0, stepsSkipped: chosen === 'a' ? 2 : chosen === 'b' ? 1 : 0, phases: 2, phasesComplete: 0, phasesSkipped: chosen === 'a' ? 1 : 0 } }),
+    params: [],
     phases: [
       { id: 'build', title: t('Build'), status: 'active', when: null, condition: null, steps: [
         base('choose', t('Choose'), 'decision', {

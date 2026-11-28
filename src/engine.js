@@ -6,6 +6,7 @@ import { HUMAN, PLUGIN, actorRecord, isAssigned, requireConductor, requireSessio
 import * as L from './limits.js';
 import { withLock } from './mutex.js';
 import { commandTimeout, executeCheck, resolveCommandTarget } from './runner.js';
+import { checkParamTree, checkParams, paramEnv, resolveChildParams, substitute } from './params.js';
 import { messageTitle } from './sanitize.js';
 import { appendTrail, dropOutputTails } from './trail.js';
 import { subprotocolRefs, validateProtocol } from './validate.js';
@@ -248,7 +249,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     const visit = (id) => {
       if (defs[id]) return;
       const p = store.getProtocol(id);
-      defs[id] = { name: p.name, revision: p.revision, phases: structuredClone(p.phases) };
+      defs[id] = { name: p.name, revision: p.revision, params: structuredClone(p.params), phases: structuredClone(p.phases) };
       for (const ref of subprotocolRefs(p.phases)) visit(ref);
     };
     visit(rootId);
@@ -269,13 +270,14 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     }
     return steps;
   }
-  function newRun({ protocolId, definitions, title, project, worktree, conductorSessionId, parent, actor }) {
+  function newRun({ protocolId, definitions, params, title, project, worktree, conductorSessionId, parent, actor }) {
     const definition = definitions[protocolId];
     return {
       id: newRunId(),
       title,
       protocolId,
       protocolName: definition.name,
+      params,
       definition: { revision: definition.revision, phases: structuredClone(definition.phases) },
       definitions: structuredClone(definitions),
       status: 'active',
@@ -293,7 +295,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
   // ---- protocols ----
   function protocolBody(body) {
     if (!isObj(body)) refuse('INVALID_ARGUMENT', 'the request body must be a JSON object');
-    return { name: body.name, description: body.description, phases: body.phases };
+    return { name: body.name, description: body.description, params: body.params, phases: body.phases };
   }
   const emitProtocol = (id, deleted) => events.emit('change', { type: 'protocol', id, ...(deleted ? { deleted: true } : {}) });
   const getProtocolOrRefuse = (id) => store.getProtocol(id) ?? refuse('PROTOCOL_UNKNOWN', `no protocol '${id}'`);
@@ -379,8 +381,11 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         const worktree = optName(a.worktree, 'worktree');
         if (worktree && !project) refuse('INVALID_ARGUMENT', 'worktree needs a project');
         const conductorSessionId = actor.kind === 'conductor' ? actor.sessionId : optName(a.conductorSessionId, 'conductorSessionId');
+        const definitions = snapshotDefinitions(protocolId);
+        const params = checkParams(definitions[protocolId].params, a.params);
+        checkParamTree(definitions, protocolId, params);
         const run = newRun({
-          protocolId, definitions: snapshotDefinitions(protocolId), title, project, worktree,
+          protocolId, definitions, params, title, project, worktree,
           conductorSessionId, parent: null, actor,
         });
         tx.add(run);
@@ -447,9 +452,17 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         if (c.st.status !== 'open') refuse('INVALID_TRANSITION', `step '${stepId}' is ${c.st.status}, not open`, { status: c.st.status });
         markStarted(c.st, actor);
         if (c.def.type === 'subprotocol') {
+          const defs = c.run.definitions;
+          let params;
+          try {
+            params = checkParams(defs[c.def.protocolId].params, resolveChildParams(c.def.params, c.run.params));
+          } catch (e) {
+            if (e instanceof CodedError) refuse(e.code, `sub-protocol step '${stepId}': ${e.message}`, { ...e.details, via: [stepId] });
+            throw e;
+          }
           const child = newRun({
-            protocolId: c.def.protocolId, definitions: c.run.definitions,
-            title: `${c.run.title} › ${c.def.title}`, project: c.run.project, worktree: c.run.worktree,
+            protocolId: c.def.protocolId, definitions: defs, params,
+            title: `${c.run.title} › ${substitute(c.def.title, c.run.params)}`, project: c.run.project, worktree: c.run.worktree,
             conductorSessionId: null, parent: { runId: c.run.id, stepId }, actor,
           });
           tx.add(child);
@@ -659,9 +672,9 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
         complete(c.st, makeSubmission(proof, artifacts, actor, option), actor, 'signed-off');
         settle(tx, c.run);
         const tail = c.run.status === 'done' ? '; the run is now done' : '';
-        const where = `"${messageTitle(c.def.title)}" in run "${messageTitle(c.run.title)}" (${c.run.id})`;
+        const where = `"${messageTitle(substitute(c.def.title, c.run.params))}" in run "${messageTitle(c.run.title)}" (${c.run.id})`;
         const text = c.def.type === 'decision'
-          ? `[code-protocol] A human decided ${where}: "${messageTitle(c.def.decision.options.find((o) => o.id === option).label)}"${tail}. Read it with code-protocol__get_run.`
+          ? `[code-protocol] A human decided ${where}: "${messageTitle(substitute(c.def.decision.options.find((o) => o.id === option).label, c.run.params))}"${tail}. Read it with code-protocol__get_run.`
           : `[code-protocol] A human signed off step ${where}${tail}. Read it with code-protocol__get_run.`;
         notifier.enqueue(c.run.id, stepId, text);
         return { runId: c.run.id, stepId };
@@ -691,7 +704,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
           stdoutTail: '', stderrTail: '', stdoutBytes: 0, stderrBytes: 0, truncated: { stdout: false, stderr: false },
         };
         trail(c.st, actor, 'check-started', { command: c.def.command.shell, target });
-        return { runId: c.run.id, stepId, target, shell: c.def.command.shell, timeoutMs: commandTimeout(c.def.command), startedAt };
+        return { runId: c.run.id, stepId, target, shell: c.def.command.shell, timeoutMs: commandTimeout(c.def.command), env: paramEnv(c.run.params), startedAt };
       });
 
       const ctx = { awaiting: wait > 0 };
@@ -731,7 +744,7 @@ export function createEngine({ store, cc, notifier, events, now = Date.now, chec
     settle(tx, run);
     if (!ctx.awaiting) {
       const outcome = `${result.status} (${Number.isInteger(result.exitCode) ? `exit ${result.exitCode}` : result.code ?? 'no exit code'})`;
-      notifier.enqueue(run.id, started.stepId, `[code-protocol] Command check "${messageTitle(idx.def.title)}" in run "${messageTitle(run.title)}" (${run.id}) ${outcome}. Read it with code-protocol__get_run.`);
+      notifier.enqueue(run.id, started.stepId, `[code-protocol] Command check "${messageTitle(substitute(idx.def.title, run.params))}" in run "${messageTitle(run.title)}" (${run.id}) ${outcome}. Read it with code-protocol__get_run.`);
     }
     return { runId: run.id, stepId: started.stepId };
   }

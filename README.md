@@ -87,4 +87,6 @@ All limits live in `src/limits.js`.
 - **Conductor messages arrive mid-turn.** A busy conductor gets each message as a mid-turn steer.
 - **The UI is built by `npm install`.** With devDependencies skipped (`NODE_ENV=production`, `npm_config_omit=dev`) there is no `frontend/dist` and the page answers a plain-text 503; the API and MCP tools still work.
 - **Humans cannot accept or reject proof in the UI.** By design: workers submit, conductors accept or reject (MCP). The page offers sign-off, reopen, run check, assignment and start run.
+- **A param pattern is author-supplied.** A catastrophic regular expression can stall the plugin on `start_run` (a value is bounded by `PARAM_VALUE_MAX_CHARS`).
+- **Editing a child protocol's params does not re-validate its parents.** A stale sub-protocol mapping is refused by `start_run`, not when the child is saved.
 - **File artifacts are live pointers.** There is no commit pinning. Only a line range is snapshotted, at submit time.

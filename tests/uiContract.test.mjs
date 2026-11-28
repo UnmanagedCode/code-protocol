@@ -4,8 +4,8 @@ import { SLUG_RE } from '../src/ids.js';
 import { DECISION_OPTIONS_MAX } from '../src/limits.js';
 import { DECIDERS, STEP_TYPES, validateProtocol } from '../src/validate.js';
 import {
-  addItem, addOption, addPhase, addStep, addStepToBranch, fromProtocol, moveStep, moveStepToPhase, newDraft, removeOption, removeStep, renameStepId,
-  setItem, setOption, setPhaseCondition, setStep, setStepType, toBody, toggleDependency, toggleStepConditionOption,
+  addItem, addOption, addParam, addPhase, addStep, addStepToBranch, fromProtocol, moveStep, moveStepToPhase, newDraft, removeOption, removeStep, renameStepId,
+  setItem, setOption, setParam, setPhaseCondition, setStep, setStepType, toBody, toggleDependency, toggleStepConditionOption,
 } from '../frontend/src/lib/draft.ts';
 import { slugify } from '../frontend/src/lib/slug.ts';
 import { DECIDER_LABELS, STEP_TYPE_INFO } from '../frontend/src/lib/stepTypes.ts';
@@ -16,7 +16,7 @@ import { COL_SPAN, COL_START, GRID_COLS, MAX_COLUMNS } from '../frontend/src/com
 // build must pass validateProtocol.
 
 const OTHER = 'p-0123456789';
-const validate = (body) => validateProtocol(body, { protocols: new Map([[OTHER, { phases: [] }]]), selfId: null });
+const validate = (body) => validateProtocol(body, { protocols: new Map([[OTHER, { params: [], phases: [] }]]), selfId: null });
 
 // A one-step protocol of `type`, built with the minimum the type's field needs to be valid.
 function oneStep(type, artifactsRequired) {
@@ -83,7 +83,7 @@ test('fromProtocol(stored record) → toBody round-trips the stored form and sti
     ] }],
   });
   const body = toBody(fromProtocol(stored));
-  assert.deepEqual(body, { name: stored.name, description: stored.description, phases: stored.phases });
+  assert.deepEqual(body, { name: stored.name, description: stored.description, params: stored.params, phases: stored.phases });
   assert.deepEqual(validate(body), stored);
 });
 
@@ -135,4 +135,21 @@ test('drafts built and edited with the decision and condition operations validat
   ok(removeOption(d, 0, 0, 0), 'an option removed');
   ok(removeStep(d, 0, 0), 'the decision removed');
   ok(setStepType(d, 0, 0, 'freeform'), 'the decision retyped');
+});
+
+test('a draft with params, placeholders and a sub-protocol mapping passes validateProtocol, and the stored form round-trips through fromProtocol and toBody', () => {
+  const child = { params: [{ id: 'n', label: 'N', pattern: '[0-9]+' }], phases: [] };
+  const protocols = new Map([[OTHER, child]]);
+  let d = { ...newDraft(), name: 'P' };
+  d = addParam(d);
+  d = setParam(d, 0, { id: 'ticket', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' });
+  d = setStep(d, 0, 0, { title: 'Fix {{ticket}}' });
+  d = addStep(d, 0);
+  d = setStepType(d, 0, 1, 'subprotocol');
+  d = setStep(d, 0, 1, { protocolId: OTHER });
+  d = setStep(d, 0, 1, { params: { n: '7' } });
+  const stored = validateProtocol(toBody(d), { protocols, selfId: null });
+  assert.deepEqual(stored.params, [{ id: 'ticket', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' }]);
+  assert.deepEqual(stored.phases[0].steps[1].params, { n: '7' });
+  assert.deepEqual(validateProtocol(toBody(fromProtocol(stored)), { protocols, selfId: null }), stored);
 });
