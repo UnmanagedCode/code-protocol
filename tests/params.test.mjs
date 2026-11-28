@@ -339,3 +339,35 @@ test('start_step re-checks the mapping against the snapshot and creates no child
   assert.equal(stepOf(h, runId, 's').childRunId, null);
   assert.equal(h.engine.listRuns('all').length, 1);
 });
+
+test('the tree check covers a conditional sub-protocol step on a branch not yet taken', async () => {
+  const h = await makeEngine();
+  const child = await h.engine.createProtocol(withParams([{ id: 'n', label: 'N', pattern: '[0-9]+' }], one(step('g'))));
+  const root = await h.engine.createProtocol(withParams([{ id: 'v', label: 'V', pattern: '.*' }], [phase('one', [
+    step('d', 'decision', { decision: { question: 'q', decider: 'worker', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } }),
+    step('s', 'subprotocol', { protocolId: child.id, params: { n: '{{v}}' }, when: { step: 'd', options: ['b'] } }),
+  ])]));
+  const e = await refused(h.engine.startRun({ protocolId: root.id, params: { v: 'abc' } }, C), 'INVALID_ARGUMENT');
+  assert.deepEqual(e.details.via, ['s']);
+  assert.deepEqual(h.engine.listRuns('all'), []);
+  await h.engine.startRun({ protocolId: root.id, params: { v: '5' } }, C);
+});
+
+test('a diamond (two paths to one child) is checked and refused with the failing chain, and the shared child is walked once', async () => {
+  const h = await makeEngine();
+  const leaf = await h.engine.createProtocol(withParams([{ id: 'n', label: 'N', pattern: '[0-9]+' }], one(step('g'))));
+  const via = (name) => h.engine.createProtocol(withParams([{ id: 'k', label: 'K', pattern: '.*' }], one(step(`to-${name}`, 'subprotocol', { protocolId: leaf.id, params: { n: '{{k}}' } })), { name }));
+  const [left, right] = [await via('left'), await via('right')];
+  const root = await h.engine.createProtocol(withParams([{ id: 'v', label: 'V', pattern: '.*' }], one(
+    step('l', 'subprotocol', { protocolId: left.id, params: { k: '{{v}}' } }),
+    step('r', 'subprotocol', { protocolId: right.id, params: { k: '{{v}}' } }),
+  )));
+  const e = await refused(h.engine.startRun({ protocolId: root.id, params: { v: 'x' } }, C), 'INVALID_ARGUMENT');
+  assert.deepEqual(e.details.via, ['l', 'to-left']);
+  assert.deepEqual(h.engine.listRuns('all'), []);
+  const runId = await h.engine.startRun({ protocolId: root.id, params: { v: '9' } }, C);
+  const { checkParamTree } = await import('../src/params.js');
+  const seen = new Set();
+  checkParamTree(h.engine.getRun(runId).definitions, root.id, { v: '9' }, [], seen);
+  assert.equal(seen.size, 4, 'root, left, right and the shared leaf: each (protocol, params) once');
+});

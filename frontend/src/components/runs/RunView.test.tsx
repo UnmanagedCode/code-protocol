@@ -54,6 +54,11 @@ describe('RunDetail', () => {
     expect(dl.textContent).toContain('AB-12');
   });
 
+  it('shows no Parameters block when the run has none', async () => {
+    await open(undefined, runView());
+    expect(document.querySelector('dl[aria-label="Parameters"]')).toBeNull();
+  });
+
   it('selecting a step puts it in the query and opens its panel', async () => {
     await open();
     await user.click(document.querySelector('[data-step-id="implement"]')!);

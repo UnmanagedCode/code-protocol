@@ -162,3 +162,23 @@ test('the run-parameter migration fills legacy protocols and runs once, rewrites
   await h2.engine.runCheck(childRun.id, 'k', W);
   assert.equal('env' in h2.cc.execs()[0].body, false);
 });
+
+test('the run-parameter migration tolerates malformed stored runs: null definitions entries and non-array phases load without throwing', async () => {
+  const dataDir = await freshDataDir();
+  const at = '2026-01-01T00:00:00.000Z';
+  const base = (id) => ({
+    id, title: 'Odd', protocolId: 'p-x', protocolName: 'X', definition: { revision: 1, phases: [] }, definitions: {},
+    status: 'active', completedAt: null, conductorSessionId: null, project: null, worktree: null, parent: null,
+    createdAt: at, createdBy: { kind: 'human', sessionId: null }, steps: {},
+  });
+  const nullEntry = { ...base('r-aaaaaaaaaa'), definitions: { 'p-x': null } };
+  const oddPhases = { ...base('r-bbbbbbbbbb'), definition: { revision: 1, phases: 'nope' }, definitions: { 'p-x': { name: 'X', revision: 1, phases: { not: 'an array' } } } };
+  const noDefs = { ...base('r-cccccccccc'), definitions: 'nope', definition: null };
+  fs.mkdirSync(path.join(dataDir, 'runs'), { recursive: true });
+  for (const r of [nullEntry, oddPhases, noDefs]) fs.writeFileSync(path.join(dataDir, 'runs', `${r.id}.json`), JSON.stringify(r));
+  const h = await makeEngine({ dataDir });
+  assert.equal(h.store.runs().size, 3, 'the plugin started and loaded every record');
+  assert.deepEqual(h.store.getRun('r-aaaaaaaaaa').definitions, { 'p-x': null }, 'a null entry is left as it was');
+  assert.deepEqual(h.store.getRun('r-bbbbbbbbbb').definitions['p-x'].params, [], 'the entry still gets its params');
+  assert.deepEqual(h.store.getRun('r-cccccccccc').params, {});
+});

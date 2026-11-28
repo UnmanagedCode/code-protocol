@@ -241,3 +241,17 @@ test('run parameters: list_protocols, describe_protocol and get_run show them in
   await call('start_step', { runId: run.id, stepId: 'sub' }, WORKER_A);
   await call('get_run', { runId: run.id, stepId: 's' });
 });
+
+test('get_run: a full RunView reply without params fails its outputSchema, a brief step-form run passes without it', async () => {
+  const { h, call } = await setup();
+  const p = await h.engine.createProtocol(protocolBody([phase('one', [step('a')])]));
+  const { structured: { run } } = await call('start_run', { protocolId: p.id });
+  const schema = toolSchema('get_run');
+  const full = { run };
+  assert.deepEqual(validate(schema, full), []);
+  const { params: _p, ...noParams } = run;
+  assert.notDeepEqual(validate(schema, { run: noParams }), [], 'phases without params is neither branch');
+  const { params: _q, phases: _ph, ...brief } = run;
+  const stepForm = (await call('get_run', { runId: run.id, stepId: 'a' })).structured;
+  assert.deepEqual(validate(schema, { run: brief, step: stepForm.step }), []);
+});

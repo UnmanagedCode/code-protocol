@@ -14,7 +14,7 @@ The contracts are in [protocol.md](protocol.md) and the behaviour in [features.m
 | `src/mutex.js` | `withLock(key, fn)`: a per-key promise chain. |
 | `src/store.js` | The file store: in-memory maps loaded at start, plus atomic single-file writes. |
 | `src/validate.js` | `validateProtocol`: shape, ids, decisions, dependencies, conditions (`checkConditions`), cycles (same-phase conditions included), sub-protocol references and cycles. `STEP_TYPES`, `DECIDERS`. |
-| `src/params.js` | Run-parameter rules shared by validate, views and engine: `PLACEHOLDER_RE`-based `placeholdersIn` / `substitute`, the template-field walkers `mapStepTemplates` / `mapPhaseTemplates`, `compilePattern`, `checkParams`, `resolveChildParams`, `checkParamTree`, `envName` / `paramEnv`. |
+| `src/params.js` | Run-parameter rules shared by validate, views and engine: `placeholdersIn` / `substitute`, the template-field walkers `mapStepTemplates` / `mapPhaseTemplates`, `compilePattern`, `checkParams`, `resolveChildParams`, `checkParamTree`, `envName` / `paramEnv`. |
 | `src/migrate.js` | One-shot, idempotent upgrades of stored protocols and runs (`migrateProtocol`, `migrateRun`), called by `store.load`. |
 | `src/identity.js` | `actorFromCaller`, `HUMAN`, `PLUGIN`, `requireSession`, `requireConductor`, `isAssigned`. |
 | `src/gating.js` | Pure rules over a run: `conditionOf` / `phaseConditionOf` (a condition resolved to `active`/`pending`/`skipped` with its root decision and option), `isSkipped`, `isSettled` (done or skipped), `phaseLocked`, `depsDone`, `phaseStatus`, `runDone`, `viewStatus`, `dependentsClosure`, `progress`, `quorumTally`. `conditionOf`, `phaseConditionOf`, `isSkipped`, `isSettled`, `phaseLocked`, `pendingDeps`, `depsDone`, `phaseStatus` and `viewStatus` take an optional `stepIndex`, so a view builds it once; `runDone`, `dependentsClosure` and `progress` build their own. |
@@ -64,7 +64,7 @@ Everything lives under `CONDUCTOR_PLUGIN_DATA_DIR`. Directories are created with
 - Stored step status is `open`, `in-progress`, `proof-submitted` or `done`. `locked`, `pending` and `skipped` are derived by `viewStatus`.
 - **Skipped is derived, never stored.** It is a pure function of the decision step's stored `signoff.option` (`conditionOf`). A decision is final once done, so the derived state never changes after it is known, and a run carries no field for it.
 - A decision's choice is `submission.option`, carried into `signoff` by `complete` and into `lastCleared` on a rejection. Every other submission has no `option` key (`makeSubmission`). A decision step's initial state is the plain one (no type field).
-- Protocols and runs stored without `when`, `decision` or `option` are exactly the unconditional shape: they load and run unchanged, with no migration (`tests/store.test.mjs`).
+- Protocols and runs stored without `when`, `decision` or `option` are exactly the unconditional shape: they load and run unchanged, with no migration for those fields (`tests/store.test.mjs`). Run parameters are migrated: see Migrations.
 - A child run copies its parent's `definitions` and takes its own `definition` from them. The protocol store is never read again for a running tree.
 - `params` holds only declared ids. The run's snapshot and trail keep raw `{{id}}` templates; `views.js` substitutes at read time.
 

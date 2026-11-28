@@ -188,7 +188,10 @@ describe('parameters', () => {
     await settle();
     expect((s.to(`PUT api/protocols/${ID}`)[0]!.body as { params: unknown[] }).params).toEqual([{ id: 'ticket', label: 'Param 1', pattern: '(' }]);
     const region = screen.getByRole('region', { name: 'Parameters' });
-    expect(within(region).getByText('is not a valid regular expression')).toBeTruthy();
+    const patternSlot = screen.getByLabelText('Parameter 1 pattern').parentElement!;
+    expect(within(patternSlot).getByText('is not a valid regular expression')).toBeTruthy();
+    expect(within(screen.getByLabelText('Parameter 1 id').parentElement!).queryByText('is not a valid regular expression')).toBeNull();
+    expect(region.contains(patternSlot)).toBe(true);
     expect(screen.queryByText(/The definition is invalid/)).toBeNull();
   });
 
