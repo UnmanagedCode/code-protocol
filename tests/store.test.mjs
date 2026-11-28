@@ -120,3 +120,45 @@ test('a protocol and run stored before decisions and conditions existed load, vi
   assert.equal('option' in h.engine.getRun(run.id).steps.a.signoff, false, 'non-decision submissions carry no option');
   assert.deepEqual(h.engine.getProtocol(protocol.id), migrated);
 });
+
+test('the run-parameter migration fills legacy protocols and runs once, rewrites a second load nothing, and legacy sub-protocols and checks still work', async () => {
+  const dataDir = await freshDataDir();
+  const at = '2026-01-01T00:00:00.000Z';
+  const childPhases = [{ id: 'x', title: 'X', description: '', steps: [{ id: 'k', title: 'K', dod: '', type: 'command', dependsOn: [], artifactsRequired: false, command: { shell: 'true', project: null, worktree: null, timeoutMs: null } }] }];
+  const parentPhases = [{ id: 'one', title: 'One', description: '', steps: [{ id: 's', title: 'S', dod: '', type: 'subprotocol', dependsOn: [], artifactsRequired: false, protocolId: 'p-1111111111' }] }];
+  const rec = (id, name, phases) => ({ id, name, description: '', phases, revision: 1, createdAt: at, updatedAt: at });
+  const child = rec('p-1111111111', 'Child', childPhases);
+  const parent = rec('p-2222222222', 'Parent', parentPhases);
+  const blank = (extra = {}) => ({ status: 'open', submission: null, signoff: null, lastCleared: null, trail: [], ...extra });
+  const defs = { [parent.id]: { name: 'Parent', revision: 1, phases: parentPhases }, [child.id]: { name: 'Child', revision: 1, phases: childPhases } };
+  const run = {
+    id: 'r-0123456789', title: 'Old', protocolId: parent.id, protocolName: 'Parent', definition: { revision: 1, phases: parentPhases }, definitions: defs,
+    status: 'active', completedAt: null, conductorSessionId: CONDUCTOR.sessionId, project: 'demo', worktree: null, parent: null,
+    createdAt: at, createdBy: { kind: 'conductor', sessionId: CONDUCTOR.sessionId }, steps: { s: blank({ childRunId: null }) },
+  };
+  fs.mkdirSync(path.join(dataDir, 'protocols'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'runs'), { recursive: true });
+  for (const p of [child, parent]) fs.writeFileSync(path.join(dataDir, 'protocols', `${p.id}.json`), JSON.stringify(p));
+  fs.writeFileSync(path.join(dataDir, 'runs', `${run.id}.json`), JSON.stringify(run));
+
+  const h = await makeEngine({ dataDir });
+  const files = () => Object.fromEntries(walk(dataDir).filter((f) => f.endsWith('.json')).map((f) => [f, fs.readFileSync(f, 'utf8')]));
+  const after = files();
+  const storedRun = JSON.parse(after[path.join(dataDir, 'runs', `${run.id}.json`)]);
+  assert.deepEqual(storedRun.params, {});
+  assert.deepEqual(storedRun.definitions[parent.id].params, []);
+  assert.deepEqual(storedRun.definitions[parent.id].phases[0].steps[0].params, {});
+  assert.deepEqual(storedRun.definition.phases[0].steps[0].params, {});
+  assert.deepEqual(JSON.parse(after[path.join(dataDir, 'protocols', `${parent.id}.json`)]).phases[0].steps[0].params, {});
+  assert.deepEqual(JSON.parse(after[path.join(dataDir, 'protocols', `${child.id}.json`)]).params, []);
+
+  const h2 = await makeEngine({ dataDir });
+  assert.deepEqual(files(), after, 'a second load writes nothing new');
+
+  const W = actor({ sessionId: 'w0rker0a', project: 'demo' });
+  await h2.engine.startStep(run.id, 's', W);
+  const childRun = h2.engine.getRun(h2.engine.getRun(run.id).steps.s.childRunId);
+  assert.deepEqual(childRun.params, {});
+  await h2.engine.runCheck(childRun.id, 'k', W);
+  assert.equal('env' in h2.cc.execs()[0].body, false);
+});

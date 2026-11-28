@@ -70,3 +70,22 @@ test('claim_run is conductor-only (NOT_CONDUCTOR)', async () => {
   await refused(h.engine.claimRun(runId, {}, W), 'NOT_CONDUCTOR');
   await refused(h.engine.startRun({ protocolId: h.engine.getRun(runId).protocolId }, W), 'NOT_CONDUCTOR');
 });
+
+test('a child run gets the resolved mapping (literal and parent placeholder), its command sees them as env, and its title is substituted', async () => {
+  const h = await makeEngine();
+  const child = await h.engine.createProtocol({
+    name: 'Child', params: [{ id: 'who', label: 'Who', pattern: '[a-z]+' }, { id: 'n', label: 'N', pattern: '[0-9]+' }],
+    phases: [phase('x', [step('c', 'command', { command: { shell: 'true' } })])],
+  });
+  const parent = await h.engine.createProtocol({
+    name: 'Parent', params: [{ id: 'owner', label: 'Owner', pattern: '[a-z]+' }],
+    phases: [phase('one', [step('s', 'subprotocol', { title: 'Hand to {{owner}}', protocolId: child.id, params: { who: '{{owner}}', n: '3' } })])],
+  });
+  const runId = await h.engine.startRun({ protocolId: parent.id, project: 'demo', params: { owner: 'ann' } }, C);
+  await h.engine.startStep(runId, 's', W);
+  const childRun = h.engine.getRun(stepOf(h, runId, 's').childRunId);
+  assert.deepEqual(childRun.params, { who: 'ann', n: '3' });
+  assert.equal(childRun.title, `${h.engine.getRun(runId).title} › Hand to ann`);
+  await h.engine.runCheck(childRun.id, 'c', W);
+  assert.deepEqual(h.cc.execs()[0].body.env, { CP_PARAM_WHO: 'ann', CP_PARAM_N: '3' });
+});

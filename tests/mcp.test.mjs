@@ -211,3 +211,33 @@ test('decision protocols: json replies validate against the outputSchemas throug
   await call('list_runs', {});
   assert.match((await call('list_runs', {}, CONDUCTOR, 'text')).text, /1\/6 steps · 2 skipped/);
 });
+
+test('run parameters: list_protocols, describe_protocol and get_run show them in text, and every json reply matches its outputSchema', async () => {
+  const { h, call } = await setup();
+  const child = await h.engine.createProtocol({ name: 'Child', params: [{ id: 'n', label: 'Number', pattern: '[0-9]+' }], phases: [phase('x', [step('inner')])] });
+  const p = await h.engine.createProtocol({
+    name: 'Params', params: [{ id: 'ticket-id', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' }],
+    phases: [phase('one', [step('s', 'freeform', { title: 'Fix {{ticket-id}}' }), step('sub', 'subprotocol', { protocolId: child.id, params: { n: '7' } })])],
+  });
+  const plain = await h.engine.createProtocol(protocolBody([phase('one', [step('a')])], 'Plain'));
+  const listed = await call('list_protocols', {});
+  assert.deepEqual(listed.structured.protocols.find((x) => x.id === p.id).params, [{ id: 'ticket-id', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' }]);
+  const listText = (await call('list_protocols', {}, CONDUCTOR, 'text')).text;
+  assert.match(listText.split('\n').find((l) => l.startsWith(p.id)), /\(rev 1\) · params: ticket-id$/);
+  assert.doesNotMatch(listText.split('\n').find((l) => l.startsWith(plain.id)), /params/);
+  const described = (await call('describe_protocol', { protocolId: p.id }, CONDUCTOR, 'text')).text;
+  assert.match(described, /\nparams:\n {2}ticket-id — Ticket \(pattern \[A-Z\]\+-\[0-9\]\+\)\n/);
+  assert.match(described, /Fix \{\{ticket-id\}\}/);
+  assert.match(described, /sub-protocol p-[0-9a-f]{10} with n=7/);
+  await call('describe_protocol', { protocolId: p.id });
+  const started = await call('start_run', { protocolId: p.id, params: { 'ticket-id': 'AB-12' } });
+  const { run } = started.structured;
+  assert.deepEqual(run.params, [{ id: 'ticket-id', label: 'Ticket', value: 'AB-12' }]);
+  const runText = (await call('get_run', { runId: run.id }, CONDUCTOR, 'text')).text;
+  assert.match(runText, /\nparams: ticket-id="AB-12"\n/);
+  assert.match(runText, /Fix AB-12/);
+  assert.doesNotMatch((await call('start_run', { protocolId: plain.id }, CONDUCTOR, 'text')).text, /params:/);
+  await call('claim_run', { runId: run.id });
+  await call('start_step', { runId: run.id, stepId: 'sub' }, WORKER_A);
+  await call('get_run', { runId: run.id, stepId: 's' });
+});

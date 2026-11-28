@@ -61,3 +61,12 @@ test('the run_check description states the wait window CHECK_WAIT_MS sets', () =
   const tool = manifest.mcp.tools.find((t) => t.name === 'run_check');
   assert.match(tool.description, new RegExp(`${CHECK_WAIT_MS / 1000} s`));
 });
+
+test('no tool takes a command: no inputSchema has a shell, command or env property, and start_run takes params as an object', () => {
+  for (const tool of manifest.mcp.tools) {
+    for (const forbidden of ['shell', 'command', 'env']) assert.equal(forbidden in (tool.inputSchema.properties ?? {}), false, `${tool.name} must not take ${forbidden}`);
+  }
+  const startRun = manifest.mcp.tools.find((t) => t.name === 'start_run');
+  assert.equal(startRun.inputSchema.properties.params.type, 'object');
+  assert.equal((startRun.inputSchema.required ?? []).includes('params'), false);
+});

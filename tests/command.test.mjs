@@ -233,3 +233,14 @@ test('after a restart only the latest check keeps output: recovery drops the tai
   assert.doesNotMatch(JSON.stringify(st), /earlier output/);
   await cc.close();
 });
+
+test('a run with params sends them as exec env (CP_PARAM_<ID>); a run without params sends no env key', async () => {
+  const h = await makeEngine();
+  const withP = await h.engine.createProtocol({ name: 'P', params: [{ id: 'ticket-id', label: 'T', pattern: '.+' }], phases: [phase('one', [cmd('c', { shell: 'echo "$CP_PARAM_TICKET_ID"' })])] });
+  const runId = await h.engine.startRun({ protocolId: withP.id, project: 'demo', params: { 'ticket-id': 'AB-1' } }, C);
+  await h.engine.runCheck(runId, 'c', W);
+  assert.deepEqual(h.cc.execs()[0].body.env, { CP_PARAM_TICKET_ID: 'AB-1' });
+  const { runId: plain } = await startRunOf(h, [phase('one', [cmd('c', { shell: 'true' })])]);
+  await h.engine.runCheck(plain, 'c', W);
+  assert.equal('env' in h.cc.execs()[1].body, false);
+});
