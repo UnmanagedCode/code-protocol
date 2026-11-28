@@ -20,7 +20,7 @@ frontend/
     lib/              pure modules, relative `.ts` imports only (node:test imports them)
     hooks/            useRoute, useResource, useLiveEvents
     components/ui/    button, badge, input, textarea, label, native-select, alert, dialog (native <dialog>)
-    components/       StatusLine, ErrorNotice, ConfirmDialog, Field
+    components/       StatusLine, ErrorNotice, ConfirmDialog, Field, BoardLayout (phase board + step panel, shared by editor and run view)
     components/branch/  BranchView (BlockList: a phase's blocks, branches as column grids), layoutClasses (literal grid and width classes)
     components/editor/  ProtocolList, ProtocolEditor, PhaseBoard, PhaseColumn, StepCard, DependencyArrows, StepForm, ConditionFields, typeFields/ (… DecisionFields)
     components/runs/    RunList, StartRunDialog, RunView (RunDetail), RunPhaseColumn, PhaseProgress, RunStepCard, StepPanel, SubmissionView, ArtifactList, CheckResultView, QuorumView, ChecklistItems, TrailList, SignoffForm, ReopenForm, AssignConductor
@@ -92,12 +92,13 @@ Routes live in the query string and change with `history.replaceState` only (plu
   - Rows are a skyline: each cell goes in the first row above every column it covers, so each column keeps definition order and a nested block sits right under its decision.
   - Each row is its own grid with the same template (`GRID_COLS[n]`), each cell `COL_START`/`COL_SPAN`, so columns align from row to row.
 - **Literal classes.** The CSP allows no `style`, and Tailwind emits only classes it finds written out, so `components/branch/layoutClasses.ts` spells every grid, start, span and phase-width class; `MAX_COLUMNS` equals the backend's `DECISION_OPTIONS_MAX` (pinned by `tests/uiContract.test.mjs`).
-- **Phase width.** A layout has a width in units (a step 1; a branch its columns × its widest cell per column; a phase its widest block). `phaseWidth(units)` maps it to the column's width class (1 unit is `w-72`); past the largest class the columns shrink and text wraps. Only the board scrolls.
+- **Phase width.** A layout has a width in units (a step 1; a branch its columns × its widest cell per column; a phase its widest block). `phaseWidth(units)` maps it to the column's width class (1 unit is `w-72`); past the largest class the columns shrink and text wraps. 
+- **Board height.** The board fills the pane below the view's header and scrolls on both axes, so its horizontal scrollbar sits at the pane's bottom edge however tall the phases are. The chain is `main` (flex column) → view root (`flex-1 min-h-0`) → `BoardLayout` row (`flex-1 min-h-64`) → board (`flex-1 overflow-auto`). Every level sets `min-h-0` or an explicit floor: an automatic min height would pull the board's content height up the chain. The board scrolls as one region with columns at natural height, so `DependencyArrows` coordinates (relative to each column's list) are unaffected by scrolling.
 
 - `body` sets `overflow-wrap: anywhere` and `.grid > *, .flex > *` get `min-width: 0` (`src/index.css`): a long unbroken user string wraps and cannot widen a track. List rows clamp long descriptions and titles (`line-clamp`).
 - Long-form textareas are capped (`max-h-64`, in `components/ui/textarea.tsx`).
 - Count and id spans next to long titles are `shrink-0 whitespace-nowrap`; the title absorbs the shrink.
-- The step panel sits beside the board from `lg` (1024 px) up and stacks under it below.
+- The step panel sits beside the board from `lg` (1024 px) up, runs to the pane bottom and scrolls on its own. Below `lg` it stacks under the board, which keeps its `min-h-64` floor; a tall panel makes `main` scroll to it.
 - Badge, alert and status-line text is `text-foreground` on a tinted background with a hue border, for 4.5:1 contrast in both themes.
 
 ## Rendering user content
@@ -156,6 +157,7 @@ The page loads through the fake cc, as in live cc, at `/plugins/code-protocol/` 
 It asserts:
 - title and h1; the editor builds a two-phase protocol and saves;
 - layout (1440×900 and 900×800 with six phases): columns side by side, cards stacked, every arrow ends within 2 px of its cards' right-edge midpoints, the step panel clear of the board, the page never scrolls horizontally, the board does at 900 px; light and dark;
+- board pinning (`assertBoardPinned`): the board's bottom is at the pane bottom for short phases and for a 30-step phase alike (same rect, the tall phase scrolls inside the board, `main` does not), in the editor and the run view with and without a selected step; arrows stay on their cards after the board scrolls; at 1440×300 the board keeps its floor; at 375 and 320 px the panel stacks under the board (at the pane bottom with no step selected) and nothing overflows. Screenshots show scrollbars only if Chromium honours `Emulation.setScrollbarsHidden`; the rect assertions are the proof;
 - a revision conflict keeps the draft and the other edit;
 - a run: Ship locked, proof via MCP updates the open page without reload, run check, human sign-off (the fake cc receives the conductor message), reopen cascade, unassign and reassign;
 - no overflow: `main`, every panel, card, list row and heading have `scrollWidth ≤ clientWidth`, with 200-char unbroken names and titles, a 3000-char description, a 190-line definition of done, a long proof token and artifact label, and a 30-edge fan-in whose arrows stay inside the gutter;

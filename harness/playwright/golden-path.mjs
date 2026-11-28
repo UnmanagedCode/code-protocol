@@ -109,6 +109,37 @@ async function assertPanelPlacement(page, label) {
   else assert.ok(d.y >= b.y + b.height - 0.5 && d.x >= 0 && d.x + d.width <= w + 0.5, `${label}: the panel should sit under the board, inside the viewport`);
 }
 
+// The phase board fills the pane below the header, so its scrollbar sits at the pane's bottom edge whatever the
+// phases' height. Scrolls <main> to its end, then measures rects (scroll-invariant, and scrollbars are painted inside
+// the board's border box). `anchor` is what must end at the pane bottom: the board (side by side) or the panel (stacked).
+// `pinned: false` skips that check (a tall panel pushes the board up; only its floor applies).
+async function boardMetrics(page) {
+  return page.evaluate(() => {
+    const main = document.querySelector('main');
+    main.scrollTop = main.scrollHeight;
+    const b = document.querySelector('[role=group][aria-label=Phases]');
+    const a = document.querySelector('aside[aria-label="Step details"]');
+    const m = main.getBoundingClientRect(), br = b.getBoundingClientRect(), ar = a.getBoundingClientRect();
+    return {
+      pad: parseFloat(getComputedStyle(main).paddingBottom),
+      mainBottom: m.bottom, boardTop: br.top, boardBottom: br.bottom, boardHeight: br.height, boardWidth: br.width, boardLeft: br.left,
+      asideTop: ar.top, asideBottom: ar.bottom,
+      sw: b.scrollWidth, cw: b.clientWidth, sh: b.scrollHeight, ch: b.clientHeight,
+      mainSh: main.scrollHeight, mainCh: main.clientHeight, pageSw: document.documentElement.scrollWidth, pageCw: document.documentElement.clientWidth,
+    };
+  });
+}
+async function assertBoardPinned(page, label, { panelBelow = false, pinned = true } = {}) {
+  const m = await boardMetrics(page);
+  const anchor = panelBelow ? m.asideBottom : m.boardBottom;
+  if (pinned) assert.ok(m.mainBottom - anchor >= -0.5 && m.mainBottom - anchor <= m.pad + 1, `${label}: the ${panelBelow ? 'panel' : 'board'} should end at the pane bottom (gap ${m.mainBottom - anchor}, padding ${m.pad})`);
+  if (panelBelow) assert.ok(Math.abs(m.asideTop - m.boardBottom - 16) <= 1, `${label}: the panel sits one gap under the board (${m.asideTop - m.boardBottom})`);
+  assert.ok(m.sw > m.cw, `${label}: the board scrolls horizontally (${m.sw} > ${m.cw})`);
+  assert.ok(m.boardHeight >= 255, `${label}: the board keeps its 16rem floor (${m.boardHeight})`);
+  assert.ok(m.pageSw <= m.pageCw, `${label}: the page never scrolls horizontally`);
+  return m;
+}
+
 // Arrow curves stay inside their column's gutter, however many overlap.
 async function assertArrowsInGutter(page, label) {
   const bad = await page.evaluate(() => [...document.querySelectorAll('path[data-from][data-to]')].filter((p) => {
@@ -599,6 +630,81 @@ async function main() {
     assert.deepEqual([reopen.status, reopen.body.code], [409, 'DECISION_FINAL']);
     await shot(page, '20-run-branch-worker');
     await g.assertClean('worker-decided run');
+
+    // 21. The board is pinned to the pane bottom, whatever the height of its phases
+    // (headless Chromium hides scrollbars by default; ask for them so the pictures show the bar at the board's edge)
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setScrollbarsHidden', { hidden: false });
+    const phasesOf = (tallFirst) => Array.from({ length: 6 }, (_, i) => ({
+      id: `p${i}`, title: `Phase ${i}`,
+      steps: i === 0 && tallFirst
+        ? Array.from({ length: 30 }, (_, k) => ({ ...free(`t${k}`, `Tall ${k}`), dependsOn: k === 0 ? [] : [`t${k - 1}`] }))
+        : [free(`s${i}a`, `Step ${i}a`), ...(i % 2 ? [free(`s${i}b`, `Step ${i}b`)] : [])],
+    }));
+    const shortProto = (await http('POST', '/api/protocols', { name: 'Short phases', description: '', phases: phasesOf(false) })).json.protocol;
+    const tallProto = (await http('POST', '/api/protocols', { name: 'Tall phase', description: '', phases: phasesOf(true) })).json.protocol;
+    const tallRun = (await http('POST', '/api/runs', { protocolId: tallProto.id, title: 'Tall run', project: 'demo', conductorSessionId: 'c0nd0001' })).json.run.id;
+    const openEditor = async (id) => {
+      await page.goto(`${PAGE}/?view=protocol&id=${id}`);
+      await card(page, 's1a').waitFor();
+    };
+
+    // Invariant: with short phases the board still runs to the pane bottom (not to its content's bottom).
+    await openEditor(shortProto.id);
+    const shortM = await assertBoardPinned(page, 'editor, short phases');
+    assert.ok(shortM.sh <= shortM.ch + 1, 'short phases need no vertical scroll in the board');
+    await shot(page, '21-board-short-phases');
+
+    // Invariant: the board's box does not depend on phase height; a tall phase scrolls inside the board, not <main>.
+    await openEditor(tallProto.id);
+    await page.locator('path[data-from]').first().waitFor({ state: 'attached' });
+    const tallM = await assertBoardPinned(page, 'editor, tall phase');
+    for (const k of ['boardTop', 'boardBottom', 'boardHeight', 'boardWidth', 'boardLeft']) assert.ok(Math.abs(tallM[k] - shortM[k]) <= 1, `board ${k} is independent of phase size (${tallM[k]} vs ${shortM[k]})`);
+    assert.ok(tallM.sh > tallM.ch, 'the tall phase scrolls vertically inside the board');
+    assert.ok(tallM.mainSh <= tallM.mainCh + 1, '<main> does not scroll at 1440x900');
+    await shot(page, '22-board-tall-phase');
+
+    // Invariant: arrows live in the scrolled content, so scrolling the board leaves them on their cards.
+    await board(page).evaluate((el) => el.scrollTo(el.scrollWidth, el.scrollHeight));
+    await arrowsSettled(page, 'tall phase, board scrolled');
+    await assertArrows(page, 'tall phase, board scrolled', 29);
+
+    // Invariant: the run tracker shares the layout; a selected step's panel sits beside the board without pushing it.
+    await page.goto(`${PAGE}/?view=run&id=${tallRun}`);
+    await page.getByRole('heading', { name: 'Tall run' }).waitFor();
+    const runM = await assertBoardPinned(page, 'run, no step selected');
+    assert.ok(runM.sh > runM.ch && runM.mainSh <= runM.mainCh + 1, 'run: the tall phase scrolls inside the board, <main> does not');
+    await page.goto(`${PAGE}/?view=run&id=${tallRun}&step=t3`);
+    await page.getByRole('region', { name: 'Trail' }).waitFor();
+    const runSel = await assertBoardPinned(page, 'run, step selected');
+    for (const k of ['boardTop', 'boardBottom', 'boardHeight', 'boardWidth']) assert.ok(Math.abs(runSel[k] - runM[k]) <= 1, `a selected step does not move the board (${k})`);
+    await shot(page, '23-board-tall-phase-run');
+
+    // Invariant: in a pane shorter than header + floor, the floor holds and <main> scrolls to the board's bottom.
+    await page.setViewportSize({ width: 1440, height: 300 });
+    await openEditor(tallProto.id);
+    const low = await assertBoardPinned(page, 'editor at 1440x300');
+    assert.ok(low.mainSh > low.mainCh, 'a 300 px pane scrolls <main>');
+    await shot(page, '24-board-short-viewport');
+
+    // Invariant: below lg the panel stacks under the board; one line of panel leaves the board to the pane bottom,
+    // a tall panel leaves the board its floor with <main> scrolling to the panel.
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${PAGE}/?view=run&id=${tallRun}`);
+      await page.getByRole('heading', { name: 'Tall run' }).waitFor();
+      await assertBoardPinned(page, `run at ${width}, no step`, { panelBelow: true });
+      await assertNoOverflow(page, `run at ${width}, no step`);
+      await assertPanelPlacement(page, `run at ${width}, no step`);
+      await page.goto(`${PAGE}/?view=run&id=${tallRun}&step=t3`);
+      await page.getByRole('region', { name: 'Trail' }).waitFor();
+      await assertBoardPinned(page, `run at ${width}, step`, { panelBelow: true, pinned: false });
+      await assertNoOverflow(page, `run at ${width}, step`);
+      await assertPanelPlacement(page, `run at ${width}, step`);
+      await shot(page, `${width === 375 ? '25' : '26'}-board-${width}`);
+    }
+    await page.setViewportSize(DESKTOP);
+    await g.assertClean('board pinned');
   }, { headless: true, viewport: DESKTOP });
 }
 

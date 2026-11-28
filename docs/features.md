@@ -175,6 +175,8 @@ Text replies, and refusal messages in either format, have control characters (AN
 
 The page is titled "Code Protocol" and has two sections, **Protocols** and **Runs**. Technical detail: [frontend.md](frontend.md).
 
+The phase board fills the page below the header and scrolls on its own in both directions, so its horizontal scrollbar stays at the bottom edge; on wide screens the step panel beside it scrolls on its own.
+
 ### Definition editor
 
 - The list shows each protocol's name, description, phase and step counts, revision and update time. "New protocol" opens the editor.
