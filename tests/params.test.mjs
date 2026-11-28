@@ -367,7 +367,12 @@ test('a diamond (two paths to one child) is checked and refused with the failing
   assert.deepEqual(h.engine.listRuns('all'), []);
   const runId = await h.engine.startRun({ protocolId: root.id, params: { v: '9' } }, C);
   const { checkParamTree } = await import('../src/params.js');
-  const seen = new Set();
-  checkParamTree(h.engine.getRun(runId).definitions, root.id, { v: '9' }, [], seen);
-  assert.equal(seen.size, 4, 'root, left, right and the shared leaf: each (protocol, params) once');
+  // Count how often the shared leaf's phases are walked: a second path must hit the memo and return early.
+  const defs = h.engine.getRun(runId).definitions;
+  let leafWalks = 0;
+  const counted = new Proxy(defs, {
+    get: (t, k) => (k === leaf.id ? new Proxy(t[k], { get: (d, f) => { if (f === 'phases') leafWalks++; return d[f]; } }) : t[k]),
+  });
+  checkParamTree(counted, root.id, { v: '9' });
+  assert.equal(leafWalks, 1, 'the shared leaf is walked once, not once per path');
 });

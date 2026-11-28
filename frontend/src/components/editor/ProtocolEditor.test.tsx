@@ -195,6 +195,20 @@ describe('parameters', () => {
     expect(screen.queryByText(/The definition is invalid/)).toBeNull();
   });
 
+  it('a whole-param error (path params[0]) shows in the row-level slot, not under an input', async () => {
+    await open({
+      [`GET api/protocols/${ID}`]: { protocol: protocol(undefined, { params: [{ id: 'ticket', label: 'Ticket', pattern: '.+' }] }) },
+      [`PUT api/protocols/${ID}`]: refusal(400, 'DEFINITION_INVALID', 'invalid', { errors: [{ path: 'params[0]', code: 'FIELD_INVALID', message: 'must be an object' }] }),
+    });
+    await user.type(nameInput(), ' v2');
+    await save();
+    await settle();
+    const slot = document.querySelector('[data-param-row-error]')!;
+    expect(slot.textContent).toBe('must be an object');
+    expect(screen.getAllByText('must be an object')).toHaveLength(1);
+    expect(screen.queryByText(/The definition is invalid/)).toBeNull();
+  });
+
   it('a stored protocol’s params are loaded into the section and kept when saving', async () => {
     const declared = [{ id: 'ticket', label: 'Ticket', pattern: '[A-Z]+-[0-9]+' }];
     const s = await open({ [`GET api/protocols/${ID}`]: { protocol: protocol(undefined, { params: declared }) }, [`PUT api/protocols/${ID}`]: { protocol: protocol(undefined, { params: declared, revision: 4 }) } });
